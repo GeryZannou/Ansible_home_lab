@@ -1,0 +1,43 @@
+---
+- name: Firewall Rules / Security Policy (Managed 3-Zone Security Policy)
+  hosts: firewall
+  gather_facts: false
+
+  tasks:
+    # ZONE 1: MANAGEMENT (The "God" Interface)
+    # We ensure Ansible (192.168.56.1) can always reach the pfSense WebGUI/SSH
+    - name: "MGMT: Allow Ansible Controller access"
+      pfsensible.core.pfsense_rule:
+        name: "Ansible_Management_Access"
+        interface: "opt1"  # Assuming em2 is labeled OPT1
+        protocol: "any"
+        src: "192.168.56.1"
+        dst: "192.168.56.10"
+        descr: "Ensures we never lock ourselves out of the lab"
+        state: present
+
+    # ZONE 2: LAN (Internal VM Traffic & Sniffing)
+    # Since you are sniffing, we allow traffic but ENABLE LOGGING so you see it in the logs
+    - name: "LAN: Allow & Log VM communication"
+      pfsensible.core.pfsense_rule:
+        name: "Monitor_Internal_Traffic"
+        interface: "lan"   # Matches em1
+        log: true
+        src: "192.168.1.0/24"
+        dst: "192.168.1.0/24"
+        descr: "Allows 1.x nodes to talk while providing logs for Wireshark comparison"
+        state: present
+
+    # ZONE 3: WAN (NAT/Internet Access)
+    # Real-world mimicry: Allow VMs to reach the internet for updates, but block everything else
+    - name: "WAN: Egress Filtering for Lab Updates"
+      pfsensible.core.pfsense_rule:
+        name: "Allow_Internet_Out"
+        interface: "lan"
+        direction: "in"
+        dst: "any"
+        descr: "Allows internal VMs to reach the WAN for updates"
+        state: present
+
+    - name: Apply All Zone Changes
+      pfsensible.core.pfsense_apply:

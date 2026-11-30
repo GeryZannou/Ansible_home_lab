@@ -1,0 +1,29 @@
+---
+- name: Configure pfSense NAT
+  hosts: firewall
+  gather_facts: false
+
+  tasks:
+    - name: "NAT: Forward 8080 to Ubuntu Docker"
+      pfsensible.core.pfsense_nat_port_forward:
+        interface: "opt1"
+        protocol: "tcp"
+        source: "any"
+        destination: "192.168.56.10:8080"
+        target: "192.168.1.2:8081"
+        descr: "NAT to Nginx Docker"
+        associated_rule: "pass"
+        state: present
+
+    - name: "Firewall: Open Port 8081 for NAT"
+      pfsensible.core.pfsense_rule:
+        interface: "opt1"
+        protocol: "tcp"
+        source: "any"
+        destination: "192.168.1.2:8081" # The Ubuntu IP and Docker Port
+        action: "pass"
+        state: present
+
+    - name: "Apply Changes via PHP Shell"
+      # This command forces pfSense to reload the filter and NAT rules
+      command: /usr/local/bin/php -f /etc/rc.filter_configure

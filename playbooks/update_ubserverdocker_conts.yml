@@ -1,0 +1,36 @@
+---
+- name: Update Docker Containers
+  hosts: ubuntu_server
+  become: true
+  tasks:
+    - name: Update and recreate Portainer
+      community.docker.docker_container:
+        name: portainer
+        image: portainer/portainer-ce:latest
+        state: started
+        restart_policy: always
+        pull: true
+        recreate: true
+        ports:
+          - "8000:8000"
+          - "9443:9443"
+        volumes:
+          - /var/run/docker.sock:/var/run/docker.sock
+          - portainer_data:/data
+
+    - name: Update and recreate Web Test application
+      community.docker.docker_container:
+        name: lab-web-test
+        image: nginxdemos/hello:latest
+        state: started
+        restart_policy: always
+        pull: true
+        recreate: true
+        ports:
+          - "8081:80"
+
+    - name: Prune old unused Docker images
+      community.docker.docker_prune:
+        images: true
+        images_filters:
+          dangling: false

@@ -1,0 +1,61 @@
+---
+- name: Push and Install Node Exporter from Control Node
+  hosts: all
+  become: true
+  tasks:
+    - name: Download Node Exporter archive locally
+      ansible.builtin.get_url:
+        url: https://github.com/prometheus/node_exporter/releases/download/v1.8.2/node_exporter-1.8.2.linux-amd64.tar.gz
+        dest: /tmp/node_exporter.tar.gz
+        mode: '0644'
+      delegate_to: localhost
+      run_once: true
+      become: false
+
+    - name: Extract archive locally on Control Node
+      ansible.builtin.unarchive:
+        src: /tmp/node_exporter.tar.gz
+        dest: /tmp/
+        creates: /tmp/node_exporter-1.8.2.linux-amd64/node_exporter
+      delegate_to: localhost
+      run_once: true
+      become: false
+
+    - name: Push pre-extracted binary directly to targets
+      ansible.builtin.copy:
+        src: /tmp/node_exporter-1.8.2.linux-amd64/node_exporter
+        dest: /usr/local/bin/node_exporter
+        mode: '0755'
+      when: ansible_system == 'Linux'
+
+    - name: Ensure systemd directory exists
+      ansible.builtin.file:
+        path: /etc/systemd/system
+        state: directory
+        mode: '0755'
+      when: ansible_system == 'Linux'
+
+    - name: Create systemd service file
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/node_exporter.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Node Exporter
+          After=network.target
+
+          [Service]
+          User=root
+          ExecStart=/usr/local/bin/node_exporter
+
+          [Install]
+          WantedBy=multi-user.target
+      when: ansible_system == 'Linux'
+
+    - name: Start and enable node_exporter service
+      ansible.builtin.systemd:
+        name: node_exporter
+        state: started
+        enabled: true
+        daemon_reload: true
+      when: ansible_system == 'Linux'

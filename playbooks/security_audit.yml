@@ -1,0 +1,37 @@
+---
+- name: Multi-Node Security Audit
+  hosts: all_vms
+  become: true
+
+  tasks:
+    - name: 1. Check for Failed SSH Logins
+      shell: "grep 'Failed password' /var/log/auth.log | tail -n 10 || echo 'No failed logins'"
+      register: failed_logins
+      failed_when: false
+
+    - name: 2. List Listening Ports
+      shell: "ss -tulpn | grep LISTEN"
+      register: listening_ports
+
+    - name: 3. Check SSH Root Config
+      shell: "grep '^PermitRootLogin' /etc/ssh/sshd_config || echo 'Not set'"
+      register: ssh_root_conf
+
+    - name: 4. Check Disk Usage
+      shell: "df -h / | awk 'NR==2 {print $5}'"
+      register: disk_usage
+
+    - name: Create Local Audit Report
+      delegate_to: localhost
+      become: false
+      lineinfile:
+        path: "../security_audits/audit_report_{{ ansible_facts['date_time']['date'] }}.txt"
+        create: yes
+        line: |
+          ---------------------------------------------------------
+          REPORT FOR {{ inventory_hostname }}
+          Failed Logins: {{ failed_logins.stdout }}
+          Ports: {{ listening_ports.stdout }}
+          SSH Root: {{ ssh_root_conf.stdout }}
+          Disk: {{ disk_usage.stdout }}
+          ---------------------------------------------------------

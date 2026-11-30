@@ -1,0 +1,27 @@
+---
+- name: Network Security Scan for Fedora from Kali
+  hosts: kali_vm
+  become: true
+  tasks:
+    - name: Ensure nmap is installed
+      ansible.builtin.package:
+        name: nmap
+        state: present
+
+    - name: Scan Fedora VM for open ports
+      ansible.builtin.shell: "nmap -sV 192.168.56.4"
+      register: fedora_scan_results
+
+    - name: Save Fedora Scan Report to Controller
+      ansible.builtin.copy:
+        content: |
+          --- NMAP SCAN REPORT FROM KALI ---
+          Target: Fedora VM (192.168.56.4)
+          Date: {{ ansible_date_time.date }} {{ ansible_date_time.time }}
+
+          RESULTS:
+          {{ fedora_scan_results.stdout }}
+          ----------------------------------
+        dest: "../security_audits/fedora_security_scan_{{ ansible_date_time.date }}.txt"
+      delegate_to: localhost
+      become: false

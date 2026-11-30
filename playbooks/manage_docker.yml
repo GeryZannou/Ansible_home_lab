@@ -1,0 +1,68 @@
+---
+- name: Manage Docker Services and Containers
+  hosts: ubuntu_server
+  become: true
+  tasks:
+    - name: Ensure Docker service is running
+      ansible.builtin.systemd:
+        name: docker
+        state: started
+        enabled: yes
+
+    - name: Deploy a 'Hello World' Web Container
+      community.docker.docker_container:
+        name: lab-web-test
+        image: nginxdemos/hello
+        state: started
+        restart_policy: always
+        published_ports:
+          - "8081:80" # Map container port 80 to host port 8081 to avoid conflict with your main Nginx
+
+
+   #Deploying Grafana and Prometheus for monitoring
+   
+    - name: Ensure Prometheus configuration directory exists
+      ansible.builtin.file:
+        path: /etc/prometheus
+        state: directory
+        mode: '0755'
+
+    - name: Deploy Prometheus baseline configuration
+      ansible.builtin.copy:
+        dest: /etc/prometheus/prometheus.yml
+        mode: '0644'
+        content: |
+          global:
+            scrape_interval: 15s
+
+          scrape_configs:
+            - job_name: 'prometheus'
+              static_configs:
+                - targets: ['localhost:9090']
+
+    - name: Create Grafana data volume
+      community.docker.docker_volume:
+        name: grafana_data
+        state: present
+
+    - name: Deploy Prometheus container
+      community.docker.docker_container:
+        name: prometheus
+        image: prom/prometheus:latest
+        state: started
+        restart_policy: always
+        published_ports:
+          - "9090:9090"
+        volumes:
+          - /etc/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+    - name: Deploy Grafana container
+      community.docker.docker_container:
+        name: grafana
+        image: grafana/grafana:latest
+        state: started
+        restart_policy: always
+        published_ports:
+          - "3000:3000"
+        volumes:
+          - grafana_data:/var/lib/grafana

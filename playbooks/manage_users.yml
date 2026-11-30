@@ -1,0 +1,28 @@
+---
+- name: Deploy Admin User with Passwordless Sudo
+  hosts: all_vms
+  become: true
+  tasks:
+    - name: Create the ansible_admin user
+      ansible.builtin.user:
+        name: ansible_admin
+        shell: /bin/bash
+        # Add to 'sudo' group for Debian/Kali/Ubuntu and 'wheel' for Fedora
+        groups: "{{ 'sudo' if ansible_os_family == 'Debian' else 'wheel' }}"
+        append: yes
+        state: present
+        password: "!" # Disables password login, forcing SSH keys
+
+    - name: Deploy SSH public key from Controller
+      ansible.posix.authorized_key:
+        user: ansible_admin
+        state: present
+        key: "{{ lookup('file', '~/.ssh/id_ed25519.pub') }}"
+
+    - name: Configure passwordless sudo for ansible_admin
+      ansible.builtin.lineinfile:
+        path: /etc/sudoers.d/ansible_admin
+        line: "ansible_admin ALL=(ALL) NOPASSWD: ALL"
+        create: yes
+        mode: '0440'
+        validate: '/usr/sbin/visudo -cf %s'

@@ -1,0 +1,13 @@
+*****************************************************************
+* WELCOME TO THE LAB                      *
+*****************************************************************
+  HOSTNAME: {{ ansible_facts['hostname'] }}
+  OS:       {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}
+  IP ADDRESSES:
+  {% for interface in ansible_interfaces %}
+  {% if ansible_facts[interface]['ipv4'] is defined %}
+    - {{ interface }}: {{ ansible_facts[interface]['ipv4']['address'] }}
+  {% endif %}
+  {% endfor %}
+  MANAGED BY: Gery Zannou
+*****************************************************************

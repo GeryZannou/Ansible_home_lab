@@ -1,0 +1,13 @@
+# Run this command to see the last 10 "heartbeats" from your Fedora VM:
+ansible fedora_vm -i hosts/hosts_vm.ini -m shell -a "tail -n 10 /var/log/sys_monitor.log" --ask-vault-pass
+
+# Run this command to reboot fedore_vm
+ansible fedora_vm -i hosts/hosts_vm.ini -m shell -a "sudo reboot" --ask-vault-pass
+
+
+# One Quick Tip for your Workflow. Since you are using a non-standard SSH port (1022), if you ever get "Host Key Verification Failed" in the future (like if you reinstall the VM), you can run this to clear the old signature:
+ssh-keygen -f "$HOME/.ssh/known_hosts" -R "[192.168.56.10]:1022"
+
+
+# See all the firewall technical details (IPs, interfaces, etc.)
+ansible firewall -i hosts/hosts_vm.ini -m setup

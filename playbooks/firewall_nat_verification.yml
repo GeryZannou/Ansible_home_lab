@@ -1,0 +1,32 @@
+---
+- name: Verify Web Connectivity via NAT
+  hosts: firewall
+  gather_facts: false
+
+  tasks:
+    # 1. Forward traffic hitting 192.168.56.10:8080 to Ubuntu (1.2) port 80
+    - name: "NAT: Map Host-Only Port 8080 to Ubuntu Nginx"
+      pfsensible.core.pfsense_nat:
+        interface: "opt1"      # Crucial: Traffic enters from your host via OPT1 (em2)
+        protocol: "tcp"
+        src: "any"
+        dst: "192.168.56.10"  # The IP your host sees
+        dstport: "8080"
+        target: "192.168.1.2" # The Ubuntu internal IP
+        localport: "80"
+        descr: "Access Nginx Container from Physical Host"
+        state: present
+
+    # 2. Allow the traffic to actually pass the firewall
+    - name: "RULE: Permit NAT traffic on OPT1"
+      pfsensible.core.pfsense_rule:
+        name: "Allow_Host_to_Nginx"
+        interface: "opt1"
+        protocol: "tcp"
+        src: "any"
+        dst: "192.168.1.2"
+        dstport: "80"
+        state: present
+
+    - name: "Apply Changes"
+      pfsensible.core.pfsense_apply:

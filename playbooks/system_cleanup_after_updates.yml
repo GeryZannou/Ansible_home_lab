@@ -1,0 +1,30 @@
+---
+- name: System Housekeeping and Cleanup
+  hosts: all_vms
+  become: true
+  tasks:
+    - name: Clean APT cache (Debian/Ubuntu/Kali)
+      apt:
+        autoclean: yes
+        autoremove: yes
+      when: ansible_facts['os_family'] == "Debian"
+
+    - name: Clean DNF cache (Fedora)
+      command: dnf clean all
+      when: ansible_facts['os_family'] == "RedHat"
+
+    - name: Clear journald logs older than 2 days
+      command: journalctl --vacuum-time=2d
+
+    - name: Remove files in /tmp older than 7 days
+      find:
+        paths: /tmp
+        age: 7d
+        recurse: yes
+      register: temp_files
+
+    - name: Delete the old temp files
+      file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ temp_files.files }}"

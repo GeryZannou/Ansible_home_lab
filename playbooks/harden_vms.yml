@@ -1,0 +1,41 @@
+---
+- name: Infrastructure Hardening
+  hosts: all_vms
+  become: true
+  tasks:
+    # --- SSH HARDENING (All VMs) ---
+    - name: Disable SSH Root Login
+      lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^#?PermitRootLogin'
+        line: 'PermitRootLogin no'
+        state: present
+      notify: Restart SSH
+
+    # --- SERVICE CLEANUP (Fedora Only) ---
+    - name: Disable CUPS printing service on Fedora
+      service:
+        name: cups
+        state: stopped
+        enabled: no
+      when: ansible_facts['os_family'] == "RedHat"
+# --- FIREWALL ENFORCEMENT (Ubuntu & Kali) ---
+    - name: 1. Install UFW on Debian-based systems
+      apt:
+        name: ufw
+        state: present
+      when: ansible_facts['os_family'] == "Debian"
+
+    - name: 2. Ensure UFW is active and allowing SSH
+      ufw:
+        state: enabled
+        policy: deny
+        rule: allow
+        name: OpenSSH
+      when: ansible_facts['os_family'] == "Debian"
+
+  handlers:
+    - name: Restart SSH
+      service:
+        name: ssh
+        state: restarted

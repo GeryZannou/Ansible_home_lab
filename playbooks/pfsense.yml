@@ -1,0 +1,9 @@
+---
+- hosts: pfsense
+  collections:
+    - pfsensible.core
+  tasks:
+  - name: Set pfSense Hostname
+    pfsense_setup:
+      hostname: "my-firewall"
+      domain: "local.lan"

@@ -1,0 +1,27 @@
+---
+- name: Centralized Log Collection
+  hosts: ubuntu_server
+  become: true
+  tasks:
+    - name: Get latest Nginx access logs
+      ansible.builtin.shell: "tail -n 20 /var/log/nginx/access.log"
+      register: nginx_logs
+
+    - name: Get latest Docker container logs
+      ansible.builtin.shell: "docker logs --tail 20 lab-web-test"
+      register: docker_logs
+
+    - name: Generate Local Log Report
+      ansible.builtin.copy:
+        content: |
+          --- LOG REPORT FOR {{ ansible_host }} ({{ ansible_date_time.date }} {{ ansible_date_time.time }}) ---
+
+          NGINX ACCESS LOGS:
+          {{ nginx_logs.stdout }}
+
+          DOCKER CONTAINER LOGS:
+          {{ docker_logs.stdout }}
+          ---------------------------------------------------------
+        dest: "../security_audits/log_report_{{ ansible_date_time.date }}.txt"
+      delegate_to: localhost
+      become: false

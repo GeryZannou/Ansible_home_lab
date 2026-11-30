@@ -1,0 +1,82 @@
+---
+- name: Gather Facts from All Lab VMs
+  hosts: all
+  gather_facts: true
+  tasks: []
+
+- name: Update Centralized Dashboard
+  hosts: ubuntu_server
+  become: true
+  tasks:
+    - name: Create Global Inventory Dashboard
+      copy:
+        dest: /var/www/html/index.html
+        content: |
+          <!DOCTYPE html>
+          <html>
+          <head>
+            <title>Lab Infrastructure Dashboard</title>
+            <style>
+              body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 30px; background-color: #f4f7f6; }
+              .container { background-color: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
+              h1 { color: #2c3e50; border-bottom: 2px solid #3498db; padding-bottom: 10px; }
+              table { border-collapse: collapse; width: 100%; background: white; }
+              th, td { border: 1px solid #ddd; padding: 12px; text-align: left; }
+              th { background-color: #3498db; color: white; }
+              tr:nth-child(even) { background-color: #f9f9f9; }
+              .status-on { color: #27ae60; font-weight: bold; }
+              .interface-tag { background: #e8f6f3; color: #16a085; padding: 2px 6px; border-radius: 4px; font-size: 0.8em; margin-right: 5px; }
+            </style>
+          </head>
+          <body>
+            <div class="container">
+              <h1>Lab Infrastructure Inventory</h1>
+              <table>
+                <thead>
+                  <tr>
+                    <th>VM Hostname</th>
+                    <th>Status</th>
+                    <th>OS / Version</th>
+                    <th>Network Interfaces & IPs</th>
+                    <th>Disk Space (Free/Total)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for host in groups['all'] %}
+                  <tr>
+                    <td><strong>{{ hostvars[host].ansible_hostname | default(host) }}</strong></td>
+                    <td><span class="status-on">● ONLINE</span></td>
+                    <td>{{ hostvars[host].ansible_distribution | default('N/A') }} {{ hostvars[host].ansible_distribution_version | default('') }}</td>
+                    <td>
+                      {% for iface in hostvars[host].ansible_interfaces | default([]) %}
+                        {% set iface_data = hostvars[host]['ansible_' + iface | replace('-', '_')] %}
+                        {% if iface_data.ipv4 is defined %}
+                          <div>
+                            <span class="interface-tag">{{ iface }}</span>
+                            {% if iface_data.ipv4 is iterable and iface_data.ipv4 is not mapping and iface_data.ipv4 is not string %}
+                              {% for ip in iface_data.ipv4 %}{{ ip.address }}{{ ", " if not loop.last }}{% endfor %}
+                            {% else %}
+                              {{ iface_data.ipv4.address }}
+                            {% endif %}
+                          </div>
+                        {% endif %}
+                      {% endfor %}
+                    </td>
+                    <td>
+                      {% if hostvars[host].ansible_mounts %}
+                        {# We sum all mounts to get a total view #}
+                        {% set total = hostvars[host].ansible_mounts | map(attribute='size_total') | sum %}
+                        {% set free = hostvars[host].ansible_mounts | map(attribute='size_available') | sum %}
+                        {{ free | human_readable }} free of {{ total | human_readable }}
+                      {% else %}
+                        N/A (check permissions)
+                      {% endif %}
+                    </td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+              <p><small>Inventory Last Scanned: {{ ansible_date_time.iso8601 }}</small></p>
+            </div>
+          </body>
+          </html>

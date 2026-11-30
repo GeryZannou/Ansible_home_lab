@@ -1,0 +1,27 @@
+---
+- name: Network Security Scan from Kali
+  hosts: kali_vm
+  become: yes
+  tasks:
+    - name: Ensure nmap is installed
+      ansible.builtin.package:
+        name: nmap
+        state: present
+
+    - name: Scan Ubuntu Server for open ports
+      ansible.builtin.shell: "nmap -sV 192.168.56.5"
+      register: ubuntuserver_scan_results
+
+    - name: Save Ubuntu Server Scan Report to Controller
+      ansible.builtin.copy:
+        content: |
+          --- NMAP SCAN REPORT FROM KALI ---
+          Target: Ubuntu Server (192.168.56.5)
+          Date: {{ ansible_date_time.date }} {{ ansible_date_time.time }}
+
+          RESULTS:
+          {{ ubuntuserver_scan_results.stdout }}
+          ----------------------------------
+        dest: "../security_audits/ubuntuserver_security_scan_{{ ansible_date_time.date }}.txt"
+      delegate_to: localhost
+      become: no

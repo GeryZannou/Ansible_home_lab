@@ -1,0 +1,1 @@
+ansible fedora_vm -i hosts/hosts_vm.ini -m shell -a "> /var/log/sys_monitor.log" -b --ask-vault-pass
