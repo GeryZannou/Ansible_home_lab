@@ -10,7 +10,7 @@ I built this lab to practise how I'd run a small company network as its only adm
 
 | Skill | Where it lives in the lab |
 |---|---|
-| Configuration management | 17 Ansible playbooks covering users, hardening, patching, Docker, monitoring and the firewall |
+| Configuration management | 18 Ansible playbooks covering users, hardening, patching, Docker, monitoring and the firewall |
 | Network segmentation | pfSense gateway with a separate management network and an internal routed network |
 | Firewall as code | pfSense NAT and firewall rules applied with Ansible (3-zone policy: MGMT, LAN, WAN egress) |
 | Security hardening | SSH root login disabled, UFW default deny, unused services removed, passwordless sudo for a dedicated admin account using key-based SSH only |
@@ -29,11 +29,11 @@ I built this lab to practise how I'd run a small company network as its only adm
                          Internet
                             │
                     [ VirtualBox NAT ]
-                            │ em0 (WAN, 10.0.2.15)
+                            │ WAN  em0  10.0.2.15/24
                      ┌──────┴───────┐
                      │   pfSense    │  FreeBSD, firewall + router
                      └──┬────────┬──┘
-          em2 192.168.56.10    em1 192.168.1.1
+   OPT1 em2 192.168.56.10/24   LAN em1 192.168.1.1/24
                         │        │
   Management network ───┘        └─── Internal network
   192.168.56.0/24                     192.168.1.0/24
@@ -50,9 +50,17 @@ I built this lab to practise how I'd run a small company network as its only adm
 
 Every VM is **dual-homed**. The Ansible controller manages each machine directly over the **management network**. Lab traffic between servers travels on the **internal network**, which pfSense routes and filters.
 
+**pfSense has three adapters:**
+
+| pfSense interface | VirtualBox adapter | Address | Purpose |
+|---|---|---|---|
+| WAN (em0) | NAT | 10.0.2.15/24 | Internet access for the lab |
+| LAN (em1) | Internal network | 192.168.1.1/24 | Gateway for the internal server network |
+| OPT1 (em2) | Host-only | 192.168.56.10/24 | Management side, reachable from the Ansible controller |
+
 | Host | OS | Management (56.0/24) | Internal (1.0/24) | Role |
 |---|---|---|---|---|
-| pfSense | FreeBSD | em2 192.168.56.10 | em1 192.168.1.1 | Gateway, firewall, NAT |
+| pfSense | FreeBSD | OPT1 (em2) 192.168.56.10 | LAN (em1) 192.168.1.1 | Gateway, firewall, NAT (managed by Ansible over SSH on a non-standard port) |
 | ubserver | Ubuntu 24.04 | enp0s8 192.168.56.5 | enp0s3 192.168.1.2 | Nginx, Docker, Portainer, Prometheus, Grafana |
 | Fedora | Fedora 43 | enp0s8 192.168.56.4 | enp0s3 192.168.1.3 | systemd health monitor, node_exporter |
 | kalitu | Kali 2026.1 | eth1 192.168.56.3 | eth0 192.168.1.4 | Security scanning (nmap) |
@@ -79,12 +87,14 @@ Every VM is **dual-homed**. The Ansible controller manages each machine directly
 
 ```
 Ansible_home_lab/
-├── ansible.cfg            # Global settings
-├── group_vars/            # Vault-encrypted variables
-├── hosts/                 # Inventory (VMs and pfSense)
-├── playbooks/             # The playbooks listed below
-├── scripts/sys_monitor.sh # Bash health monitor run by systemd
-└── templates/             # Jinja2 templates (MOTD, web page)
+├── ansible.cfg              # Global settings
+├── playbooks/               # The playbooks listed below
+├── scripts/sys_monitor.sh   # Bash health monitor run by systemd
+├── sys_monitor.service      # systemd unit for the health monitor
+├── sys_monitor_logrotate    # Log rotation for the health monitor
+├── security_audits/         # Reports from security_audit.yml and collect_logs.yml
+├── templates/motd.j2        # Login banner template
+└── running_command.txt      # Command notes
 ```
 
 ---
@@ -126,6 +136,7 @@ Ansible_home_lab/
 | `security_audit.yml` | Checks every VM for failed SSH logins, listening ports, root SSH config and disk usage, and writes a local report |
 | `ubuntuserver_security_scan.yml` | Kali runs `nmap -sV` against Ubuntu Server and saves the report on the controller |
 | `fedora_security_scan.yml` | The same scan, against Fedora |
+| `collect_logs.yml` | Pulls the last 20 Nginx access log lines and the last 20 lines of the Docker web app's logs from Ubuntu Server, then writes a dated report on the controller in `security_audits/` |
 | `lab_inventory.yml` | Gathers facts from every VM and builds a central inventory page on Ubuntu Server |
 
 ---
@@ -178,4 +189,8 @@ Vault-encrypted files are safe in a public repo. **Never** commit the Vault pass
 
 ## About me
 
-**Gery Zannou**, Systems Administrator with 5+ years of experience, iwork with Windows Server, Active Directory, Entra ID and Microsoft 365, Linux, VMware, Docker and Ansible, and with networks (VLANs, VPNs, firewalls).
+**Gery Zannou**, Systems Administrator with 5+ years of experience, including 4+ years in US workplaces. BS in Computer Security from SUNY Plattsburgh and a Google Cloud Cybersecurity Certificate. I work with Windows Server, Active Directory, Entra ID and Microsoft 365, Linux, VMware, Docker and Ansible, and with networks (VLANs, VPNs, firewalls).
+
+French native, English fluent (C2), German B1 and improving. Based in Cotonou, Benin, and open to relocation.
+
+[LinkedIn](https://www.linkedin.com/in/gery-zannou)
