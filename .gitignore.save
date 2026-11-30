@@ -1,9 +1,0 @@
-# Ansible specific ignores
-*.retry
-.vault_pass
-*.pem
-id_rsa*
-
-# OS files
-.DS_Store
-Thumbs.db
