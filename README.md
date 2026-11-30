@@ -189,8 +189,4 @@ Vault-encrypted files are safe in a public repo. **Never** commit the Vault pass
 
 ## About me
 
-**Gery Zannou**, Systems Administrator with 5+ years of experience, including 4+ years in US workplaces. BS in Computer Security from SUNY Plattsburgh and a Google Cloud Cybersecurity Certificate. I work with Windows Server, Active Directory, Entra ID and Microsoft 365, Linux, VMware, Docker and Ansible, and with networks (VLANs, VPNs, firewalls).
-
-French native, English fluent (C2), German B1 and improving. Based in Cotonou, Benin, and open to relocation.
-
-[LinkedIn](https://www.linkedin.com/in/gery-zannou)
+**Gery Zannou**, Systems Administrator with 5+ years of experience. I work with Windows Server, Active Directory, Entra ID and Microsoft 365, Google Workspace, Linux, VMware, Docker and Ansible, and with networks.
