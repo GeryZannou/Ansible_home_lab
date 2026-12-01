@@ -6,3 +6,9 @@ id_rsa*
 id_ed25519*
 *.xml
 .env
+security_audits/
+ansible.cfg
+clean_fedora.txt
+running_command.txt
+sys_monitor.service
+sys_monitor_logrotate
