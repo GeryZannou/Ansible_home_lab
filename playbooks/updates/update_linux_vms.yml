@@ -1,6 +1,6 @@
 ---
-- name: Update Fedora and Kali Nodes
-  hosts: all
+- name: Update Linux VMs
+  hosts: all_vms
   become: true
   tasks:
 

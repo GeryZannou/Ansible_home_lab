@@ -1,6 +1,6 @@
 ---
 - name: Update Windows Devices
-  hosts: windows
+  hosts: win_server
   become: false
   gather_facts: true
 

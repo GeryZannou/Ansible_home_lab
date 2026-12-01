@@ -9,7 +9,7 @@
         msg: "Starting automated infrastructure updates..."
 
 - name: Run Linux Updates
-  import_playbook: updates/update_linux_vms.yml
+  import_playbook: update_linux_vms.yml
 
 - name: Run Windows Updates
-  import_playbook: updates/update_windows_vms.yml
+  import_playbook: update_windows_vms.yml
