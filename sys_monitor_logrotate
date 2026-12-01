@@ -1,7 +1,0 @@
-/var/log/sys_monitor.log {
-    size 10M
-    copytruncate
-    rotate 0
-    missingok
-    notifempty
-}
