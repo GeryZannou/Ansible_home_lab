@@ -1,0 +1,15 @@
+---
+- name: Master Lab Maintenance - Update All Systems
+  hosts: localhost
+  gather_facts: false
+
+  tasks:
+    - name: Display starting message
+      ansible.builtin.debug:
+        msg: "Starting automated infrastructure updates..."
+
+- name: Run Linux Updates
+  import_playbook: update_linux_vms.yml
+
+- name: Run Windows Updates
+  import_playbook: update_windows_vms.yml
