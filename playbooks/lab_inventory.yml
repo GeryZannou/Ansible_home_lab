@@ -1,4 +1,3 @@
----
 - name: Gather Facts from All Lab VMs
   hosts: all
   gather_facts: true
@@ -38,38 +37,40 @@
                     <th>Status</th>
                     <th>OS / Version</th>
                     <th>Network Interfaces & IPs</th>
-                    <th>Disk Space (Free/Total)</th>
                   </tr>
                 </thead>
                 <tbody>
                   {% for host in groups['all'] %}
                   <tr>
                     <td><strong>{{ hostvars[host].ansible_hostname | default(host) }}</strong></td>
-                    <td><span class="status-on">● ONLINE</span></td>
-                    <td>{{ hostvars[host].ansible_distribution | default('N/A') }} {{ hostvars[host].ansible_distribution_version | default('') }}</td>
+                    <td><span class="status-on">&#9679; ONLINE</span></td>
                     <td>
-                      {% for iface in hostvars[host].ansible_interfaces | default([]) %}
-                        {% set iface_data = hostvars[host]['ansible_' + iface | replace('-', '_')] %}
-                        {% if iface_data.ipv4 is defined %}
-                          <div>
-                            <span class="interface-tag">{{ iface }}</span>
-                            {% if iface_data.ipv4 is iterable and iface_data.ipv4 is not mapping and iface_data.ipv4 is not string %}
-                              {% for ip in iface_data.ipv4 %}{{ ip.address }}{{ ", " if not loop.last }}{% endfor %}
-                            {% else %}
-                              {{ iface_data.ipv4.address }}
-                            {% endif %}
-                          </div>
-                        {% endif %}
-                      {% endfor %}
+                      {% if hostvars[host].ansible_os_family == 'Windows' %}
+                        {{ hostvars[host].ansible_distribution | default('Windows Server') }} {{ hostvars[host].ansible_distribution_version | default('') }}
+                      {% else %}
+                        {{ hostvars[host].ansible_distribution | default('N/A') }} {{ hostvars[host].ansible_distribution_version | default('') }}
+                      {% endif %}
                     </td>
                     <td>
-                      {% if hostvars[host].ansible_mounts %}
-                        {# We sum all mounts to get a total view #}
-                        {% set total = hostvars[host].ansible_mounts | map(attribute='size_total') | sum %}
-                        {% set free = hostvars[host].ansible_mounts | map(attribute='size_available') | sum %}
-                        {{ free | human_readable }} free of {{ total | human_readable }}
+                      {% if hostvars[host].ansible_os_family == 'Windows' %}
+                        {% for ip in hostvars[host].ansible_ip_addresses | default([]) %}
+                          <div><span class="interface-tag">IP</span> {{ ip }}</div>
+                        {% endfor %}
                       {% else %}
-                        N/A (check permissions)
+                        {% for iface in hostvars[host].ansible_interfaces | default([]) %}
+                          {% set iface_key = 'ansible_' + iface | replace('-', '_') | replace(' ', '_') %}
+                          {% if hostvars[host][iface_key] is defined and hostvars[host][iface_key].ipv4 is defined %}
+                            {% set iface_data = hostvars[host][iface_key] %}
+                            <div>
+                              <span class="interface-tag">{{ iface }}</span>
+                              {% if iface_data.ipv4 is iterable and iface_data.ipv4 is not mapping and iface_data.ipv4 is not string %}
+                                {% for ip in iface_data.ipv4 %}{{ ip.address }}{{ ", " if not loop.last }}{% endfor %}
+                              {% else %}
+                                {{ iface_data.ipv4.address }}
+                              {% endif %}
+                            </div>
+                          {% endif %}
+                        {% endfor %}
                       {% endif %}
                     </td>
                   </tr>
