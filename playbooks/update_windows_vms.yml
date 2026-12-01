@@ -1,0 +1,22 @@
+---
+- name: Update Windows Devices
+  hosts: windows
+  become: false
+  gather_facts: true
+
+  tasks:
+    # --- Windows Update Logic ---
+    - name: Install all critical and security updates on Windows
+      ansible.windows.win_updates:
+        category_names:
+          - SecurityUpdates
+          - CriticalUpdates
+          - UpdateRollups
+        state: installed
+        reboot: true
+      register: update_result
+
+    # --- Notification: Confirm update status ---
+    - name: Display Windows update summary
+      ansible.builtin.debug:
+        msg: "Windows updates completed. Reboot required: {{ update_result.reboot_required }}"
