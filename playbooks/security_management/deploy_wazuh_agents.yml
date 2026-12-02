@@ -1,0 +1,32 @@
+---
+- name: Deploy Wazuh Agent to Remote Lab Endpoints
+  hosts: fedora_vm:kali_vm
+  become: true
+  roles:
+    - role: roles/wazuh-ansible/roles/wazuh/ansible-wazuh-agent
+      vars:
+        wazuh_manager_address: "192.168.56.5"
+        wazuh_api_ip: "192.168.56.5"
+        wazuh_api_port: 55000
+        wazuh_api_user: "wazuh"
+        wazuh_api_password: "{{ wazuh_api_password }}"
+        wazuh_api_allow_insecure: true
+        wazuh_agent_enrollment:
+          enabled: true
+          auto_negotiate: true
+
+- name: Deploy Wazuh Agent to Windows Server
+  hosts: win_server
+  gather_facts: true
+  roles:
+    - role: roles/wazuh-ansible/roles/wazuh/ansible-wazuh-agent
+      vars:
+        wazuh_manager_address: "192.168.56.5"
+        wazuh_api_ip: "192.168.56.5"
+        wazuh_api_port: 55000
+        wazuh_api_user: "wazuh"
+        wazuh_api_password: "{{ wazuh_api_password }}"
+        wazuh_api_allow_insecure: true
+        wazuh_agent_enrollment:
+          enabled: true
+          auto_negotiate: true
