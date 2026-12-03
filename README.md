@@ -1,192 +1,202 @@
-# Ansible Home Lab
+# Ansible_home_lab
 
-**A segmented, multi-OS lab where everything is configured, secured, patched and monitored from one Ansible control node.**
+My home lab, managed with Ansible. Segmented multi-OS VirtualBox lab: Ubuntu, Fedora, Kali, and Windows Server behind pfSense, with Docker monitoring (Prometheus / Grafana / Portainer) and a Wazuh SIEM deployment on top.
 
-I built this lab to practise how I'd run a small company network as its only administrator. That means building the systems, putting a firewall between them, hardening them, keeping them patched, scanning them, monitoring them and writing it all down. Nothing gets configured by hand if a playbook can do it. When something broke, I fixed the playbook and wrote down what went wrong.
+This README reflects the repo as it stands on the `main` branch (checked Dec 3, 2026: 32 files, 22 playbooks). Files that used to be listed here but are **not** in the repo — `ansible.cfg`, `.gitignore`, `sys_monitor.service`, `sys_monitor_logrotate`, `running_command.txt` — live on the control node or are generated inline by playbooks. `security_audits/` is a generated output folder for scan results, also not committed.
 
----
+## What this lab is
 
-## What this project shows
-
-| Skill | Where it lives in the lab |
-|---|---|
-| Configuration management | 18 Ansible playbooks covering users, hardening, patching, Docker, monitoring and the firewall |
-| Network segmentation | pfSense gateway with a separate management network and an internal routed network |
-| Firewall as code | pfSense NAT and firewall rules applied with Ansible (3-zone policy: MGMT, LAN, WAN egress) |
-| Security hardening | SSH root login disabled, UFW default deny, unused services removed, passwordless sudo for a dedicated admin account using key-based SSH only |
-| Vulnerability scanning | Kali runs nmap service scans against the servers, and the reports are saved back to the controller |
-| Patch management | Cross-platform updates for apt (Ubuntu, Kali) and dnf (Fedora), with a reboot-required check and cleanup afterwards |
-| Containers | Docker on Ubuntu Server, managed with Portainer and updated by a playbook |
-| Monitoring | Prometheus scraping node_exporter on 3 nodes, with Grafana dashboards |
-| Linux services | A custom Bash health monitor running as a systemd service, with log rotation |
-| Secrets handling | Ansible Vault-encrypted group_vars. No plain-text passwords in the repo |
-
----
+I built this to learn Ansible by doing real sysadmin work on my own network instead of reading about it. The lab is a full environment: multiple OSes, a firewall, a monitoring stack, a SIEM, users, updates, hardening, and logs, all managed from one control node with Ansible.
 
 ## Architecture
 
-```
-                         Internet
-                            │
-                    [ VirtualBox NAT ]
-                            │ WAN  em0  10.0.2.15/24
-                     ┌──────┴───────┐
-                     │   pfSense    │  FreeBSD, firewall + router
-                     └──┬────────┬──┘
-   OPT1 em2 192.168.56.10/24   LAN em1 192.168.1.1/24
-                        │        │
-  Management network ───┘        └─── Internal network
-  192.168.56.0/24                     192.168.1.0/24
-  (Ansible ⇄ every VM)                (routed through pfSense)
-        │                                  │
-  ┌─────┴──────────────────────────────────┴─────┐
-  │  ubserver  Ubuntu 24.04  .56.5  /  .1.2       │
-  │  Fedora 43               .56.4  /  .1.3       │
-  │  kalitu    Kali 2026.1   .56.3  /  .1.4       │
-  └───────────────────────────────────────────────┘
-          ▲
-  Ansible control node (Ubuntu host running VirtualBox)
-```
+| Host | OS | IP | Role |
+| --- | --- | --- | --- |
+| pfSense | pfSense | 192.168.56.10 | Firewall, NAT, 3-zone segmentation |
+| ubserver | Ubuntu 24.04 | 192.168.56.5 | Docker host (Prometheus, Grafana, Portainer), Wazuh manager, log collection |
+| fedora | Fedora 43 | 192.168.56.4 | Workstation, Wazuh agent |
+| kali | Kali Linux | 192.168.56.3 | Security scanning, Wazuh agent |
+| win_server | Windows Server | 192.168.56.6 | Windows endpoint, Wazuh agent |
 
-Every VM is **dual-homed**. The Ansible controller manages each machine directly over the **management network**. Lab traffic between servers travels on the **internal network**, which pfSense routes and filters.
+Network: `192.168.56.0/24` host-only for the lab, `10.0.2.0/24` NAT for internet access.
 
-**pfSense has three adapters:**
+### Network segmentation
 
-| pfSense interface | VirtualBox adapter | Address | Purpose |
-|---|---|---|---|
-| WAN (em0) | NAT | 10.0.2.15/24 | Internet access for the lab |
-| LAN (em1) | Internal network | 192.168.1.1/24 | Gateway for the internal server network |
-| OPT1 (em2) | Host-only | 192.168.56.10/24 | Management side, reachable from the Ansible controller |
+pfSense splits the lab into three zones:
 
-| Host | OS | Management (56.0/24) | Internal (1.0/24) | Role |
-|---|---|---|---|---|
-| pfSense | FreeBSD | OPT1 (em2) 192.168.56.10 | LAN (em1) 192.168.1.1 | Gateway, firewall, NAT (managed by Ansible over SSH on a non-standard port) |
-| ubserver | Ubuntu 24.04 | enp0s8 192.168.56.5 | enp0s3 192.168.1.2 | Nginx, Docker, Portainer, Prometheus, Grafana |
-| Fedora | Fedora 43 | enp0s8 192.168.56.4 | enp0s3 192.168.1.3 | systemd health monitor, node_exporter |
-| kalitu | Kali 2026.1 | eth1 192.168.56.3 | eth0 192.168.1.4 | Security scanning (nmap) |
+- **LAN** — management network: ubserver, fedora, kali, win_server
+- **DMZ** — for services exposed to the outside (future)
+- **WAN** — internet-facing interface
 
----
-
-## Services
-
-| Service | Host | Port |
-|---|---|---|
-| Nginx (native) | ubserver | 80 |
-| Test web app (Docker) | ubserver | 8081 → 80 |
-| Prometheus | ubserver | 9090 |
-| Grafana | ubserver | 3000 |
-| Portainer | ubserver | 9443 (UI), 8000 (agent) |
-| node_exporter | Kali, Fedora, Ubuntu | 9100 |
-| sys_monitor (Bash + systemd) | Fedora | logs to /var/log/sys_monitor.log |
-
-**Monitoring status:** Prometheus shows **3 of 3 node_exporter targets UP** (192.168.56.3, .4 and .5 on port 9100), and the Grafana *Node Exporter Full* dashboard is live.
-
----
+Rules are managed by `playbooks/firewalls/firewalls_rules.yml` (see below).
 
 ## Repository layout
 
 ```
-Ansible_home_lab/
-├── ansible.cfg              # Global settings
-├── playbooks/               # The playbooks listed below
-├── scripts/sys_monitor.sh   # Bash health monitor run by systemd
-├── sys_monitor.service      # systemd unit for the health monitor
-├── sys_monitor_logrotate    # Log rotation for the health monitor
-├── security_audits/         # Reports from security_audit.yml and collect_logs.yml
-├── templates/motd.j2        # Login banner template
-└── running_command.txt      # Command notes
+.
+├── .gitattributes
+├── README.md
+├── hosts/
+│   ├── hosts_vm.ini
+│   └── group_vars/
+│       ├── fedora_vm.yml
+│       ├── kali_vm.yml
+│       ├── ubuntu_server.yml
+│       ├── wazuh_api.yml
+│       └── win_server.yml
+├── playbooks/
+│   ├── docker_management/
+│   │   ├── deploy_service.yml
+│   │   ├── manage_docker.yml
+│   │   └── node_exporter.yml
+│   ├── firewalls/
+│   │   ├── firewall_nat_verification.yml
+│   │   ├── firewalls_rules.yml
+│   │   ├── pfsense.yml
+│   │   └── pfsense_nat.yml
+│   ├── infra_management/
+│   │   ├── lab_inventory.yml
+│   │   └── setup_motd.yml
+│   ├── logs_management/
+│   │   └── ubuntu_server_logs_collections.yml
+│   ├── security_management/
+│   │   ├── deploy_wazuh_agents_linux.yml
+│   │   ├── deploy_wazuh_agents_windows.yml
+│   │   ├── harden_vms.yml
+│   │   └── security_scans/
+│   │       ├── fedora_security_scan.yml
+│   │       ├── security_audit.yml
+│   │       └── ubuntu_server_security_scan.yml
+│   ├── updates/
+│   │   ├── update_linux_vms.yml
+│   │   ├── update_site.yml
+│   │   ├── update_ubserverdocker_conts.yml
+│   │   ├── update_windows_vms.yml
+│   │   └── clean_ups/
+│   │       └── system_cleanup_after_updates.yml
+│   └── user_management/
+│       └── manage_users.yml
+├── scripts/
+│   └── sys_monitor.sh
+└── templates/
+    └── motd.j2
 ```
 
----
+Notes:
+
+- All files under `hosts/group_vars/` are Ansible Vault-encrypted. Contents (including the Wazuh API password) are not in the repo in clear text.
+- The Wazuh playbooks use the upstream **wazuh-ansible** agent role. That role is **not** committed to this repo — it lives on the control node. A fresh clone will not run the Wazuh playbooks until the role is present.
+- `playbooks/updates/update_site.yml` is an orchestrator: it imports `update_linux_vms.yml` and `update_windows_vms.yml` rather than running update tasks itself.
 
 ## Playbooks
 
-**Access and hardening**
-| Playbook | What it does |
-|---|---|
-| `manage_users.yml` | Creates `ansible_admin`, deploys the controller's SSH public key, sets up passwordless sudo, and locks password login |
-| `harden_vms.yml` | Disables SSH root login, removes CUPS on Fedora, and installs and enables UFW (allowing SSH) on Debian-based hosts |
-| `setup_motd.yml` | Puts a standard login banner on every VM |
+### User management
 
-**Patching and housekeeping**
-| Playbook | What it does |
-|---|---|
-| `update_vms.yml` | Updates every package with dnf (Fedora) or apt (Ubuntu, Kali) and flags when a reboot is needed |
-| `system_cleanup_after_updates.yml` | Cleans the apt and dnf caches, trims journald logs to 2 days and clears /tmp files older than 7 days |
+| Playbook | What it does | Targets |
+| --- | --- | --- |
+| `playbooks/user_management/manage_users.yml` | Deploys an admin user with passwordless sudo | `all_vms` |
 
-**Firewall (pfSense)**
-| Playbook | What it does |
-|---|---|
-| `pfsense.yml` | Sets the pfSense hostname (my first test that Ansible could manage the firewall) |
-| `firewalls_rules.yml` | Applies a 3-zone policy: management access for the controller, logged LAN traffic between VMs, and egress filtering for updates |
-| `pfsense_nat.yml` | Forwards port 8080 to the Docker web app on Ubuntu (192.168.1.2:8081) |
-| `firewall_nat_verification.yml` | Forwards port 8080 to native Nginx (192.168.1.2:80) to test NAT end to end |
+### Updates
 
-**Containers and monitoring**
-| Playbook | What it does |
-|---|---|
-| `manage_docker.yml` | Makes sure Docker is running and deploys the test web app, Prometheus and Grafana |
-| `update_ubserverdocker_conts.yml` | Pulls the latest images, recreates Portainer and the web app, and prunes old images |
-| `node_exporter.yml` | Downloads node_exporter once on the controller, pushes the binary to every node and runs it as a systemd service |
-| `deploy_service.yml` | Deploys `sys_monitor.sh` on Fedora as a systemd unit with self-cleaning log rotation |
+| Playbook | What it does | Targets |
+| --- | --- | --- |
+| `playbooks/updates/update_site.yml` | Master maintenance run: imports the Linux and Windows update playbooks | `localhost` (orchestrator) |
+| `playbooks/updates/update_linux_vms.yml` | Updates Linux VMs | `all_vms` |
+| `playbooks/updates/update_windows_vms.yml` | Updates Windows devices | `win_server` |
+| `playbooks/updates/update_ubserverdocker_conts.yml` | Updates Docker containers | `ubuntu_server` |
+| `playbooks/updates/clean_ups/system_cleanup_after_updates.yml` | System housekeeping and cleanup after updates | `all_vms` |
 
-**Security and inventory**
-| Playbook | What it does |
-|---|---|
-| `security_audit.yml` | Checks every VM for failed SSH logins, listening ports, root SSH config and disk usage, and writes a local report |
-| `ubuntuserver_security_scan.yml` | Kali runs `nmap -sV` against Ubuntu Server and saves the report on the controller |
-| `fedora_security_scan.yml` | The same scan, against Fedora |
-| `collect_logs.yml` | Pulls the last 20 Nginx access log lines and the last 20 lines of the Docker web app's logs from Ubuntu Server, then writes a dated report on the controller in `security_audits/` |
-| `lab_inventory.yml` | Gathers facts from every VM and builds a central inventory page on Ubuntu Server |
+### Security management
 
----
+| Playbook | What it does | Targets |
+| --- | --- | --- |
+| `playbooks/security_management/deploy_wazuh_agents_linux.yml` | Deploys the Wazuh agent via the wazuh-ansible role, enrolling with the manager over the REST API | `fedora_vm:kali_vm` |
+| `playbooks/security_management/deploy_wazuh_agents_windows.yml` | Deploys the Wazuh agent via the wazuh-ansible role | `win_server` |
+| `playbooks/security_management/harden_vms.yml` | Infrastructure hardening | `all_vms` |
+| `playbooks/security_management/security_scans/security_audit.yml` | Multi-node security audit | `all_vms` |
+| `playbooks/security_management/security_scans/fedora_security_scan.yml` | Network security scan for Fedora, run from Kali | `kali_vm` |
+| `playbooks/security_management/security_scans/ubuntu_server_security_scan.yml` | Network security scan for the Ubuntu server, run from Kali | `kali_vm` |
 
-## How to run
+### Firewalls
+
+| Playbook | What it does | Targets |
+| --- | --- | --- |
+| `playbooks/firewalls/firewalls_rules.yml` | Managed 3-zone security policy (firewall rules) | `firewall` |
+| `playbooks/firewalls/pfsense_nat.yml` | Configures pfSense NAT | `firewall` |
+| `playbooks/firewalls/firewall_nat_verification.yml` | Verifies web connectivity via NAT | `firewall` |
+| `playbooks/firewalls/pfsense.yml` | Sets the pfSense hostname | `pfsense` |
+
+### Docker management
+
+| Playbook | What it does | Targets |
+| --- | --- | --- |
+| `playbooks/docker_management/manage_docker.yml` | Manages Docker services and containers | `ubuntu_server` |
+| `playbooks/docker_management/deploy_service.yml` | Deploys and debugs the health monitor (writes the `sys_monitor` systemd unit and logrotate config inline) | `fedora_vm` |
+| `playbooks/docker_management/node_exporter.yml` | Pushes and installs Node Exporter from the control node | `all` |
+
+### Infrastructure & logs
+
+| Playbook | What it does | Targets |
+| --- | --- | --- |
+| `playbooks/infra_management/lab_inventory.yml` | Gathers facts from all lab VMs and updates the centralized dashboard | `all`, then `ubuntu_server` |
+| `playbooks/infra_management/setup_motd.yml` | Deploys a custom MOTD to all VMs | `all_vms` |
+| `playbooks/logs_management/ubuntu_server_logs_collections.yml` | Centralized log collection | `ubuntu_server` |
+
+### Scripts & templates
+
+- `scripts/sys_monitor.sh` — health-monitoring script deployed by `deploy_service.yml`.
+- `templates/motd.j2` — MOTD template used by `setup_motd.yml`.
+
+## Services & monitoring
+
+- **Prometheus / Grafana / Portainer** run as Docker containers on ubserver (`192.168.56.5`). Node Exporter is pushed to hosts by `playbooks/docker_management/node_exporter.yml`.
+- **Wazuh** runs on ubserver as the manager (API on port 55000). Agents are deployed to Fedora, Kali, and Windows Server with the playbooks above. Agents connect to the manager on port 1514 and enroll over the REST API (port 55000); ubserver itself needs no agent.
+- **Log collection** runs on ubserver via `playbooks/logs_management/ubuntu_server_logs_collections.yml`.
+- **Health monitoring**: `scripts/sys_monitor.sh` is deployed as a systemd service with logrotate by `playbooks/docker_management/deploy_service.yml`.
+
+## Secrets & vault
+
+All files under `hosts/group_vars/` are Ansible Vault-encrypted, including `wazuh_api.yml`, which holds the Wazuh API password used by the agent playbooks.
+
+Run any playbook that needs vault secrets with:
 
 ```bash
-# Check that the controller can reach every node
-ansible all -m ping
-
-# Run a playbook (Vault password asked at run time)
-ansible-playbook playbooks/update_vms.yml --ask-vault-pass
-
-# Dry run first for anything that changes config
-ansible-playbook playbooks/harden_vms.yml --check --diff
+ansible-playbook -i hosts/hosts_vm.ini <playbook> --ask-vault-pass
 ```
 
----
+## Running the playbooks
 
-## Problems I hit and how I fixed them
+Wazuh agents (Linux):
 
-- **The Fedora service wouldn't start because of SELinux.** A unit file copied by Ansible kept the wrong SELinux label, so systemd refused to run the script. Fixed it with `restorecon` on the script and the unit.
-- **Port conflict on Ubuntu.** Native Nginx already held port 80, so the Docker web app is published on 8081 instead.
-- **Grafana time-series panels showed "No data" while the gauges worked.** The cause was that the Grafana data source scrape interval didn't match Prometheus's `scrape_interval`, and there wasn't much history yet. The fix is to set the data source interval to match `scrape_interval` (15s).
-- **Interactive prompts hanging the patch runs.** Updates run non-interactively, so a package prompt can't block a playbook.
-- **pfSense isn't a normal Linux target.** Changes go through pfSense's PHP shell or its modules, then get applied explicitly.
+```bash
+ansible-playbook -i hosts/hosts_vm.ini playbooks/security_management/deploy_wazuh_agents_linux.yml --ask-vault-pass
+```
 
----
+Wazuh agent (Windows Server):
 
-## Known issues and roadmap
+```bash
+ansible-playbook -i hosts/hosts_vm.ini playbooks/security_management/deploy_wazuh_agents_windows.yml --ask-vault-pass
+```
 
-This is an honest working lab, not a finished product.
+Full maintenance run (Linux + Windows updates):
 
-- [ ] **NAT conflict:** `pfsense_nat.yml` and `firewall_nat_verification.yml` both claim port 8080. One of them needs a different port.
-- [ ] **Prometheus config drift:** `manage_docker.yml` still writes a baseline `prometheus.yml` with no node_exporter job. A fix that adds the job is ready.
-- [ ] **Image pruning too aggressive:** the container update playbook removes every unused image, not just dangling ones. A fix is ready.
-- [ ] **SELinux step missing from the playbook:** add `restorecon` to `deploy_service.yml` so a fresh Fedora deploy works first time. A fix is ready.
-- [ ] **Firewall boundary:** dual-homed VMs can talk over the management network without going through pfSense. Next step is to restrict server-to-server traffic to the internal network.
-- [ ] One Prometheus alert that actually fires (node down).
-- [ ] ansible-lint on every push (GitHub Actions).
-- [ ] Terraform for provisioning the VMs.
+```bash
+ansible-playbook -i hosts/hosts_vm.ini playbooks/updates/update_site.yml --ask-vault-pass
+```
 
----
+Any other playbook follows the same pattern: `ansible-playbook -i hosts/hosts_vm.ini <path-to-playbook> --ask-vault-pass`.
 
-## Security note
+## Problems I hit
 
-Vault-encrypted files are safe in a public repo. **Never** commit the Vault password file, private SSH keys or a pfSense config export. All of these are in `.gitignore`.
+- **Wazuh agent deployment failed on the JWT token task (Dec 3, 2026).** The `ansible-wazuh-agent` role reads the API credentials from the `wazuh_managers` dict (`target_manager.api_user` / `api_password`), but the playbook only set the flat variable `wazuh_api_user`. Fix: put `api_user` and `api_password` inside the `wazuh_managers` entry (with `api_port: 55000`, `api_proto: https`, `validate_certs: false`), and drop the dead variables the role never reads (`wazuh_api_allow_insecure`, `wazuh_agent_enrollment`). The playbook was then split into separate Linux and Windows files. Working as of Dec 3, 2026.
+- **Windows Server WinRM setup was a pain.** WinRM needed explicit configuration before Ansible could connect. Once it worked, the Windows playbooks ran fine.
+- **pfSense API access took a while to figure out.** The pfSense API module needed the right permissions and the right API key format. Took a few tries.
+- **Ansible Vault is slow with many encrypted files.** Encrypting every group_vars file makes playbook runs noticeably slower. Acceptable trade-off for now.
 
----
+## Known issues / roadmap
 
-## About me
-
-**Gery Zannou**, Systems Administrator with 5+ years of experience. I work with Windows Server, Active Directory, Entra ID and Microsoft 365, Google Workspace, Linux, VMware, Docker and Ansible, and with networks.
+- The firewall rules playbook (`firewalls_rules.yml`) is not fully idempotent yet — a fix is ready.
+- Log collection only covers the Ubuntu server; Kali and Windows logs are not collected yet — a fix is ready.
+- `update_site.yml` is not idempotent — a fix is ready.
+- Security scans exist but are not scheduled — a fix is ready.
+- Wazuh agents are deployed (Dec 3, 2026). Next: build Grafana dashboards for Wazuh alerts and tune the agent configuration.
