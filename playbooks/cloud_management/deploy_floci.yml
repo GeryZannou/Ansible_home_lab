@@ -1,0 +1,58 @@
+---
+# Deploy Floci (free AWS emulator) on ubserver as a Docker container.
+# API: http://192.168.56.5:4566   Console: http://192.168.56.5:4566/_floci/ui
+# Port is bound to the management IP only: Docker writes its own iptables
+# rules and bypasses UFW, so a plain "4566:4566" would be open on every interface.
+#
+# Run: ansible-playbook -i hosts/hosts_vm.ini playbooks/cloud_management/deploy_floci.yml --ask-vault-pass
+
+- name: Deploy Floci AWS emulator on ubserver
+  hosts: ubuntu_server
+  become: true
+  vars:
+    floci_ip: "192.168.56.5"
+    floci_port: 4566
+    floci_data_dir: /opt/floci/data
+
+  tasks:
+    - name: Create Floci data directory
+      ansible.builtin.file:
+        path: "{{ floci_data_dir }}"
+        state: directory
+        mode: '0755'
+
+    - name: Run Floci container
+      community.docker.docker_container:
+        name: floci
+        image: floci/floci:latest
+        pull: true
+        restart_policy: unless-stopped
+        published_ports:
+          - "{{ floci_ip }}:{{ floci_port }}:4566"
+        env:
+          FLOCI_STORAGE_MODE: "hybrid"
+          FLOCI_STORAGE_PERSISTENT_PATH: "/app/data"
+          FLOCI_HOSTNAME: "{{ floci_ip }}"
+          FLOCI_BASE_URL: "http://{{ floci_ip }}:{{ floci_port }}"
+          FLOCI_SERVICES_S3_ENFORCE_AUTH: "true"
+          FLOCI_SERVICES_UI_BIND_ADDRESS: "{{ floci_ip }}"
+        volumes:
+          - "{{ floci_data_dir }}:/app/data"
+          - /var/run/docker.sock:/var/run/docker.sock
+        state: started
+
+    - name: Wait for the Floci API port
+      ansible.builtin.wait_for:
+        host: "{{ floci_ip }}"
+        port: "{{ floci_port }}"
+        timeout: 60
+
+    - name: Check that Floci answers HTTP
+      ansible.builtin.uri:
+        url: "http://{{ floci_ip }}:{{ floci_port }}/"
+        status_code: [200, 400, 403, 404]
+      register: floci_http
+
+    - name: Show result
+      ansible.builtin.debug:
+        msg: "Floci is up on {{ floci_ip }}:{{ floci_port }} (HTTP {{ floci_http.status }})"

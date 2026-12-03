@@ -1,0 +1,52 @@
+---
+# Build the secure log bucket with Terraform, verify the security settings
+# with the AWS CLI, then scan the Terraform code with Checkov.
+#
+# Run: ansible-playbook playbooks/cloud_management/secure_bucket.yml
+# Destroy: ansible-playbook playbooks/cloud_management/secure_bucket.yml -e tf_state=absent
+
+- name: Secure S3 bucket as code
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    tf_dir: "{{ playbook_dir }}/../../cloud/terraform/secure_bucket"
+    tf_state: present
+    checkov: "{{ lookup('env', 'HOME') }}/venvs/checkov/bin/checkov"
+
+  tasks:
+    - name: Terraform apply
+      community.general.terraform:
+        project_path: "{{ tf_dir }}"
+        state: "{{ tf_state }}"
+        force_init: true
+      register: tf
+
+    - name: Verify bucket encryption
+      ansible.builtin.command: aws --profile floci s3api get-bucket-encryption --bucket lab-security-logs
+      register: enc
+      changed_when: false
+      when: tf_state == 'present'
+
+    - name: Verify public access block
+      ansible.builtin.command: aws --profile floci s3api get-public-access-block --bucket lab-security-logs
+      register: pab
+      changed_when: false
+      when: tf_state == 'present'
+
+    - name: Show security settings
+      ansible.builtin.debug:
+        msg:
+          - "{{ enc.stdout | default('') }}"
+          - "{{ pab.stdout | default('') }}"
+      when: tf_state == 'present'
+
+    - name: Scan Terraform code with Checkov
+      ansible.builtin.command: "{{ checkov }} -d {{ tf_dir }} --compact --quiet"
+      register: scan
+      changed_when: false
+      failed_when: false   # findings should be reported, not stop the play
+
+    - name: Checkov findings
+      ansible.builtin.debug:
+        var: scan.stdout_lines

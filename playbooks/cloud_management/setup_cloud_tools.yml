@@ -1,0 +1,109 @@
+---
+# Install AWS CLI v2, Terraform and Checkov on the Ansible control node,
+# and create an "floci" AWS profile that points at the lab cloud only.
+#
+# Run: ansible-playbook playbooks/cloud_management/setup_cloud_tools.yml -K
+# (-K asks for your sudo password on the control node)
+
+- name: Cloud tooling on the control node
+  hosts: localhost
+  connection: local
+  become: true
+  vars:
+    lab_user: "{{ lookup('env', 'USER') }}"
+    lab_home: "{{ lookup('env', 'HOME') }}"
+    floci_endpoint: "http://192.168.56.5:4566"
+    # On Linux Mint / Pop!_OS set this to the Ubuntu codename (e.g. noble)
+    hashicorp_codename: "{{ ansible_distribution_release }}"
+
+  tasks:
+    - name: Install prerequisites
+      ansible.builtin.apt:
+        name: [unzip, curl, gnupg, python3-venv]
+        state: present
+        update_cache: true
+
+    # ---------- AWS CLI v2 ----------
+    - name: Check if AWS CLI is installed
+      ansible.builtin.command: aws --version
+      register: aws_cli
+      changed_when: false
+      failed_when: false
+
+    - name: Download AWS CLI v2
+      ansible.builtin.get_url:
+        url: https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip
+        dest: /tmp/awscliv2.zip
+        mode: '0644'
+      when: aws_cli.rc != 0
+
+    - name: Unzip AWS CLI v2
+      ansible.builtin.unarchive:
+        src: /tmp/awscliv2.zip
+        dest: /tmp
+        remote_src: true
+      when: aws_cli.rc != 0
+
+    - name: Install AWS CLI v2
+      ansible.builtin.command: /tmp/aws/install
+      args:
+        creates: /usr/local/bin/aws
+      when: aws_cli.rc != 0
+
+    # ---------- Terraform ----------
+    - name: Add HashiCorp signing key
+      ansible.builtin.get_url:
+        url: https://apt.releases.hashicorp.com/gpg
+        dest: /usr/share/keyrings/hashicorp-archive-keyring.asc
+        mode: '0644'
+
+    - name: Add HashiCorp apt repository
+      ansible.builtin.apt_repository:
+        repo: "deb [signed-by=/usr/share/keyrings/hashicorp-archive-keyring.asc] https://apt.releases.hashicorp.com {{ hashicorp_codename }} main"
+        filename: hashicorp
+        state: present
+
+    - name: Install Terraform
+      ansible.builtin.apt:
+        name: terraform
+        state: present
+        update_cache: true
+
+    # ---------- Checkov (IaC security scanner) ----------
+    - name: Install Checkov in a virtualenv
+      ansible.builtin.pip:
+        name: checkov
+        virtualenv: "{{ lab_home }}/venvs/checkov"
+        virtualenv_command: python3 -m venv
+      become: false
+
+    # ---------- Lab-only AWS profile ----------
+    - name: Configure the floci AWS profile
+      ansible.builtin.command: "aws configure set {{ item.key }} {{ item.value }} --profile floci"
+      loop:
+        - { key: aws_access_key_id, value: test }
+        - { key: aws_secret_access_key, value: test }
+        - { key: region, value: us-east-1 }
+        - { key: endpoint_url, value: "{{ floci_endpoint }}" }
+      become: false
+      changed_when: false
+
+    - name: Test the connection to Floci
+      ansible.builtin.command: aws --profile floci s3 ls
+      register: floci_test
+      become: false
+      changed_when: false
+
+    - name: Show versions
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - aws --version
+        - terraform -version
+        - "{{ lab_home }}/venvs/checkov/bin/checkov --version"
+      register: versions
+      become: false
+      changed_when: false
+
+    - name: Print versions
+      ansible.builtin.debug:
+        msg: "{{ versions.results | map(attribute='stdout_lines') | list }}"

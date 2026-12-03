@@ -1,0 +1,6 @@
+---
+# Whole cloud lab in order. Run:
+# ansible-playbook -i hosts/hosts_vm.ini playbooks/cloud_management/cloud_site.yml --ask-vault-pass -K
+- import_playbook: deploy_floci.yml
+- import_playbook: setup_cloud_tools.yml
+- import_playbook: secure_bucket.yml

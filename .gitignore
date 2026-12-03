@@ -1,0 +1,29 @@
+.vault_pass*
+vault_pass*
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+*.xml
+.env
+security_audits/
+ansible.cfg
+clean_fedora.txt
+running_command.txt
+sys_monitor.service
+sys_monitor_logrotate
+
+# Terraform (state is local to the control node — never commit it)
+*.tfstate
+*.tfstate.*
+.terraform/
+*.tfplan
+terraform.tfstate.backup
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# Ansible
+*.retry
+
