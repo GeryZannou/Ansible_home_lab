@@ -1,0 +1,42 @@
+---
+# Deploy Wazuh agents to the lab endpoints.
+# Manager: ubserver (192.168.56.5). ubserver itself needs no agent.
+# wazuh_api_password comes from the vault-encrypted hosts/group_vars/wazuh_api.yml,
+# loaded with vars_files because no inventory group is called wazuh_api.
+#
+# Registration method: the manager REST API. The role's "Obtain JWT Token" task
+# reads the API credentials from the wazuh_managers entry (target_manager) —
+# NOT from the flat wazuh_api_user / wazuh_api_password variables. So api_user
+# must be inside the wazuh_managers dict, or the task fails with
+# "object of type 'dict' has no attribute 'api_user'".
+#
+# If you want auto-enrollment instead (agent registers itself on port 1515,
+# no API call), the switch the role actually reads is:
+#   wazuh_agent_config:
+#     enrollment:
+#       enabled: 'yes'
+# The wazuh_agent_enrollment variable does nothing — the role never reads it.
+# The manager must also have authd listening on 1515 for enrollment to work.
+#
+# Run: ansible-playbook -i hosts/hosts_vm.ini playbooks/security_management/deploy_wazuh_agents_windows.yml --ask-vault-pass
+
+- name: Deploy Wazuh Agent to Windows Server
+  hosts: win_server
+  gather_facts: true
+  roles:
+    - role: roles/wazuh-ansible/roles/wazuh/ansible-wazuh-agent
+      vars:
+        wazuh_manager_address: "192.168.56.5"
+        wazuh_managers:
+          - address: "192.168.56.5"
+            port: 1514
+            protocol: "tcp"
+            api_port: 55000
+            api_proto: "https"
+            api_user: "wazuh"
+            api_password: "{{ wazuh_api_password }}"
+            validate_certs: false
+            max_retries: 5
+            retry_interval: 5
+        wazuh_api_user: "wazuh"
+        wazuh_api_password: "{{ wazuh_api_password }}"
