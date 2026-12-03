@@ -1,8 +1,7 @@
 # Ansible_home_lab
 
-My home lab, managed with Ansible. Segmented multi-OS VirtualBox lab: Ubuntu, Fedora, Kali, and Windows Server behind pfSense, with Docker monitoring (Prometheus / Grafana / Portainer) and a Wazuh SIEM deployment on top.
+This homelab is  managed with Ansible. Segmented multi-OS VirtualBox lab: Ubuntu, Fedora, Kali, and Windows Server behind pfSense, with Docker monitoring (Prometheus / Grafana / Portainer) and a Wazuh SIEM deployment on top.
 
-This README reflects the repo as it stands on the `main` branch (checked Dec 3, 2026: 32 files, 22 playbooks). Files that used to be listed here but are **not** in the repo — `ansible.cfg`, `.gitignore`, `sys_monitor.service`, `sys_monitor_logrotate`, `running_command.txt` — live on the control node or are generated inline by playbooks. `security_audits/` is a generated output folder for scan results, also not committed.
 
 ## What this lab is
 
@@ -166,25 +165,7 @@ ansible-playbook -i hosts/hosts_vm.ini <playbook> --ask-vault-pass
 
 ## Running the playbooks
 
-Wazuh agents (Linux):
-
-```bash
-ansible-playbook -i hosts/hosts_vm.ini playbooks/security_management/deploy_wazuh_agents_linux.yml --ask-vault-pass
-```
-
-Wazuh agent (Windows Server):
-
-```bash
-ansible-playbook -i hosts/hosts_vm.ini playbooks/security_management/deploy_wazuh_agents_windows.yml --ask-vault-pass
-```
-
-Full maintenance run (Linux + Windows updates):
-
-```bash
-ansible-playbook -i hosts/hosts_vm.ini playbooks/updates/update_site.yml --ask-vault-pass
-```
-
-Any other playbook follows the same pattern: `ansible-playbook -i hosts/hosts_vm.ini <path-to-playbook> --ask-vault-pass`.
+All playbooks follows the same pattern: `ansible-playbook -i hosts/hosts_vm.ini <path-to-playbook> --ask-vault-pass`.
 
 ## Problems I hit
 
@@ -195,8 +176,8 @@ Any other playbook follows the same pattern: `ansible-playbook -i hosts/hosts_vm
 
 ## Known issues / roadmap
 
-- The firewall rules playbook (`firewalls_rules.yml`) is not fully idempotent yet — a fix is ready.
-- Log collection only covers the Ubuntu server; Kali and Windows logs are not collected yet — a fix is ready.
-- `update_site.yml` is not idempotent — a fix is ready.
-- Security scans exist but are not scheduled — a fix is ready.
+- The firewall rules playbook (`firewalls_rules.yml`) is not fully idempotent yet
+- Log collection only covers the Ubuntu server; Kali and Windows logs are not collected yet.
+- `update_site.yml` is not idempotent.
+- Security scans exist but are not scheduled.
 - Wazuh agents are deployed (Dec 3, 2026). Next: build Grafana dashboards for Wazuh alerts and tune the agent configuration.
