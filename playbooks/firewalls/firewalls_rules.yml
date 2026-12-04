@@ -1,43 +1,80 @@
----
 - name: Firewall Rules / Security Policy (Managed 3-Zone Security Policy)
   hosts: firewall
   gather_facts: false
 
   tasks:
     # ZONE 1: MANAGEMENT (The "God" Interface)
-    # We ensure Ansible (192.168.56.1) can always reach the pfSense WebGUI/SSH
+    # We ensure Ansible (192.168.56.1) can always reach the pfSense WebGUI/SSH.
+    # The name below IS the description shown in the GUI.
     - name: "MGMT: Allow Ansible Controller access"
       pfsensible.core.pfsense_rule:
         name: "Ansible_Management_Access"
-        interface: "opt1"  # Assuming em2 is labeled OPT1
+        interface: "opt1"  # em2, confirmed in the GUI (Module 0)
         protocol: "any"
-        src: "192.168.56.1"
-        dst: "192.168.56.10"
-        descr: "Ensures we never lock ourselves out of the lab"
+        source: "192.168.56.1"
+        destination: "192.168.56.10"
+        action: "pass"
         state: present
 
     # ZONE 2: LAN (Internal VM Traffic & Sniffing)
-    # Since you are sniffing, we allow traffic but ENABLE LOGGING so you see it in the logs
+    # Logs LAN traffic leaving the segment (to OPT1 or the internet) —
+    # the traffic pfSense actually sees. action: match means "log it
+    # and let the next rule decide" — unlike pass, it does not allow
+    # anything by itself, so it cannot defeat the egress rules below.
+    # Placed at the top of the LAN list so it sees all outbound traffic.
     - name: "LAN: Allow & Log VM communication"
       pfsensible.core.pfsense_rule:
         name: "Monitor_Internal_Traffic"
-        interface: "lan"   # Matches em1
+        interface: "lan"   # em1, confirmed in the GUI (Module 0)
+        action: "match"
         log: true
-        src: "192.168.1.0/24"
-        dst: "192.168.1.0/24"
-        descr: "Allows 1.x nodes to talk while providing logs for Wireshark comparison"
+        source: "192.168.1.0/24"
+        destination: "any"
         state: present
+        after: top
 
-    # ZONE 3: WAN (NAT/Internet Access)
-    # Real-world mimicry: Allow VMs to reach the internet for updates, but block everything else
-    - name: "WAN: Egress Filtering for Lab Updates"
+    # ZONE 3: WAN (Egress Filtering for Lab Updates)
+    # FIXED: was one rule allowing everything out. Now only DNS + web, so
+    # updates work and nothing else leaves the lab. Ordered after the
+    # Monitor rule so the monitor logs them first.
+    - name: "WAN: Allow DNS out"
       pfsensible.core.pfsense_rule:
-        name: "Allow_Internet_Out"
+        name: "Allow_DNS_Out"
         interface: "lan"
-        direction: "in"
-        dst: "any"
-        descr: "Allows internal VMs to reach the WAN for updates"
+        protocol: "udp"
+        source: "any"
+        destination: "any"
+        destination_port: "53"
+        action: "pass"
         state: present
+        after: "Monitor_Internal_Traffic"
 
+    - name: "WAN: Allow HTTP out"
+      pfsensible.core.pfsense_rule:
+        name: "Allow_HTTP_Out"
+        interface: "lan"
+        protocol: "tcp"
+        source: "any"
+        destination: "any"
+        destination_port: "80"
+        action: "pass"
+        state: present
+        after: "Allow_DNS_Out"
+
+    - name: "WAN: Allow HTTPS out"
+      pfsensible.core.pfsense_rule:
+        name: "Allow_HTTPS_Out"
+        interface: "lan"
+        protocol: "tcp"
+        source: "any"
+        destination: "any"
+        destination_port: "443"
+        action: "pass"
+        state: present
+        after: "Allow_HTTP_Out"
+
+    # Apply the changes: reload the filter. There is no pfsense_apply
+    # module in pfsensible.core — this command is the working method,
+    # the same one pfsense_nat.yml uses (full php path, as in that file).
     - name: Apply All Zone Changes
-      pfsensible.core.pfsense_apply:
+      ansible.builtin.command: /usr/local/bin/php -f /etc/rc.filter_configure

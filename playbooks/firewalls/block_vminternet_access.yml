@@ -1,0 +1,34 @@
+---
+# TEST playbook: block a VM's internet access with Ansible
+# the rule again (change state: present to state: absent and re-run).
+
+
+- name: "TEST: Block A VM's internet access"
+  hosts: firewall
+  gather_facts: false
+
+  tasks:
+    # Create the block rule on the LAN interface: any traffic from Kali
+    # (192.168.1.4) to any destination is blocked, and logged so the
+    # block shows up in Status > System Logs > Firewall.
+    # after: top puts it at the top of the LAN list, above the default
+    # allow rule — otherwise the default would match first and the
+    # block would never fire.
+    # NOTE: there is no descr parameter on pfsense_rule — the name
+    # below IS the description shown in the GUI.
+    - name: "TEST: Block A VM's internet access"
+      pfsensible.core.pfsense_rule:
+        name: "Block_VM_Internet"
+        interface: "lan"
+        protocol: "any"
+        source: "192.168.1.4" #Change this to the IP of the VM you want to block (This is currently set to Kali)
+        destination: "any"
+        action: "block"
+        log: true
+        state: absent #Change to absent to remove the rule
+        after: top
+
+    # Apply the pending changes so the rule actually takes effect.
+    # (Same job as clicking "Apply Changes" in the GUI.)
+    - name: Apply changes (reload the filter)
+      ansible.builtin.command: /usr/local/bin/php -f /etc/rc.filter_configure
