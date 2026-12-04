@@ -1,4 +1,4 @@
-# Ansible_home_lab
+# ANSIBLE HOMELAB
 
 
 This homelab is  managed with Ansible. Segmented multi-OS VirtualBox lab: Ubuntu, Fedora, Kali, and Windows Server behind pfSense, with Docker monitoring 
@@ -219,11 +219,10 @@ connect to the manager on port 1514 and enroll over the REST API (port 55000); u
 - **Health monitoring**: `scripts/sys_monitor.sh` is deployed as a systemd service with logrotate by `playbooks/docker_management/deploy_service.yml`.
 
 
-## Secrets & vault
+# Running the playbooks
 
 
-All files under `hosts/group_vars/` are Ansible Vault-encrypted, including `wazuh_api.yml`, which holds the Wazuh API password used by the agent playbooks.
-
+All playbooks follows the same pattern: `ansible-playbook -i hosts/hosts_vm.ini <path-to-playbook>`.
 
 Run any playbook that needs vault secrets with:
 
@@ -232,11 +231,6 @@ Run any playbook that needs vault secrets with:
 ansible-playbook -i hosts/hosts_vm.ini <playbook> --ask-vault-pass
 ```
 
-
-## Running the playbooks
-
-
-All playbooks follows the same pattern: `ansible-playbook -i hosts/hosts_vm.ini <path-to-playbook> --ask-vault-pass`.
 
 
 ## Problems I hit
@@ -248,13 +242,9 @@ All playbooks follows the same pattern: `ansible-playbook -i hosts/hosts_vm.ini 
 (`wazuh_api_allow_insecure`, `wazuh_agent_enrollment`). The playbook was then split into separate Linux and Windows files. Working as of Dec 3, 2026.
 - **Windows Server WinRM setup was a pain.** WinRM needed explicit configuration before Ansible could connect. Once it worked, the Windows playbooks ran fine.
 - **pfSense API access took a while to figure out.** The pfSense API module needed the right permissions and the right API key format. Took a few tries.
-- **Ansible Vault is slow with many encrypted files.** Encrypting every group_vars file makes playbook runs noticeably slower. Acceptable trade-off for now.
 - **Floci console couldn't reach Floci core (Dec 3, 2026).** UFW on ubserver (default-deny, only OpenSSH allowed) dropped traffic from the Docker bridge network (172.17.0.0/16) to 192.168.56.5:4566, so the console sidecar couldn't reach the core. Fix: `sudo ufw allow from 172.17.0.0/16 to 192.168.56.5 port 4566 proto tcp`, plus a matching task in `deploy_floci.yml`.
-- **Windows Server CIS benchmark (Dec 3–4, 2026).** Wazuh Configuration Assessment was at 26% (96/359 checks passed). `harden_win_server.yml` (260 tasks, generated from the Wazuh export) addresses 239 of the failed checks. Re-scan Dec 4, 2026: **92% (331 passed, 27 failed, 1 not applicable)** — up from 26%.
-- **Wazuh aws-s3 wodle vs Floci (Dec 4, 2026).** Before listing the bucket, the wodle calls STS `GetCallerIdentity`, and that call goes to real AWS (`service_endpoint` only redirects S3), which rejects the fake `test` credentials. `<sts_endpoint>` doesn't help — it's only used for the IAM-role path. Fix: one-line local patch in `/var/ossec/wodles/aws/buckets_s3/aws_bucket.py` (line 992) hardcoding the Floci account `000000000000`; backup kept; a Wazuh upgrade will overwrite it.
-- **Wazuh wodle ignores bucket files at the root or without a date folder (Dec 4, 2026).** `check_bucket` only counts subfolders (`CommonPrefixes`), and the wodle only processes files under a folder named with today's date (`YYYY/MM/DD`). A file at the bucket root is silently skipped and the fetch log looks clean. Fix: upload logs to `s3://lab-security-logs/2026/12/04/...`.
-- **Whole system crash and reboot (Dec 4, 2026).** After the host reboot, only the Floci console sidecar (`floci-ui`) didn't come back — it was created without a restart policy. Fix: `sudo docker update --restart unless-stopped floci-ui`.
-- **Rootcheck false positives on the control node (Dec 4, 2026).** The first scan flagged 32 system binaries (e.g. `/usr/bin/md5sum`) as "Trojaned version of file detected". Verified clean against the packages with `dpkg -V coreutils` (no output = no changes). The rootcheck reference database doesn't match current Ubuntu binaries.
+- **Wazuh aws-s3 wodle vs Floci.** Before listing the bucket, the wodle calls STS `GetCallerIdentity`, and that call goes to real AWS (`service_endpoint` only redirects S3), which rejects the fake `test` credentials. `<sts_endpoint>` doesn't help — it's only used for the IAM-role path. Fix: one-line local patch in `/var/ossec/wodles/aws/buckets_s3/aws_bucket.py` (line 992) hardcoding the Floci account `000000000000`; backup kept; a Wazuh upgrade will overwrite it.
+- **Wazuh wodle ignores bucket files at the root or without a date folder.** `check_bucket` only counts subfolders (`CommonPrefixes`), and the wodle only processes files under a folder named with today's date (`YYYY/MM/DD`). A file at the bucket root is silently skipped and the fetch log looks clean. Fix: upload logs to `s3://lab-security-logs/2026/12/04/...`.
 
 
 ## Known issues / roadmap
@@ -267,4 +257,3 @@ All playbooks follows the same pattern: `ansible-playbook -i hosts/hosts_vm.ini 
 - Wazuh agents are deployed, including the control node (Dec 4, 2026). Next: build Grafana dashboards for Wazuh alerts and tune the agent configuration.
 - Cloud track: re-run `secure_bucket.yml` (rescan, expected Checkov 23 passed / 2 failed / 2 skipped), then build the insecure bucket (`lab-insecure-logs`) and compare both with Checkov.
 - Wazuh ↔ Floci demo: create a CloudTrail trail delivering to `lab-security-logs`, do something bad to the insecure bucket, and watch it appear in Wazuh (needs a `cloudtrail` bucket entry in the wodle config). The bucket ingestion test is still pending.
-- Windows Server: Configuration Assessment re-run Dec 4, 2026 — 92% (331/359 passed, 27 failed, 1 not applicable). 27 checks still failing; review them to see which are fixable (the DC-only, LAPS and user-decision checks were deliberately left out).
