@@ -29,6 +29,8 @@ firewall, a monitoring stack, a SIEM, users, updates, hardening, and logs, all m
 Network: `192.168.56.0/24` host-only for the lab, `10.0.2.0/24` NAT for internet access.
 
 
+![Lab Network Diagram](docs/lab-topology.svg)
+
 ### Network segmentation
 
 
