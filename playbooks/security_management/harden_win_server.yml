@@ -1,0 +1,1967 @@
+# Windows Server hardening - CIS Microsoft Windows Server 2022 Benchmark v2.0.0
+# Built from the Wazuh SCA export (wazuh_win_server_checks.csv):
+# 359 checks, 96 passed, 263 failed, score 26%.
+# This playbook addresses 239 of the 263 failed checks. The rest are
+# deliberately left out (see below) - nothing was skipped silently.
+#
+# Coverage by section:
+#   1.x   Account Policies (win_security_policy + 1 registry value)
+#   2.3   Security Options (registry)
+#   5.2   Print Spooler disabled (service)
+#   9.1-9.3 Windows Firewall profiles (registry)
+#   17.x  Advanced Audit Policy (auditpol)
+#   18.x  Administrative Templates (registry)
+#
+#
+# Safety notes:
+#   - Reboot after the run (see the "Reboot note" task): IPv6 disable,
+#     LSASS protected process and the audit subcategory switch need one.
+#   - VBS / Credential Guard registry keys (18.9.5.x) ARE included, but
+#     they only take real effect with UEFI + Secure Boot + VT-x, which this
+#     VM likely does not have. Verify with msinfo32 if you care.
+#
+# Run from the control node (no -K, Windows does not use sudo):
+#   ansible-playbook -i hosts/hosts_vm.ini playbooks/security_management/harden_win_server.yml --ask-vault-pass
+# Requires the ansible.windows collection (win_regedit, win_command,
+# win_service) and the community.windows collection (win_security_policy):
+#   ansible-galaxy collection list | grep -E 'ansible.windows|community.windows'
+#   ansible-galaxy collection install ansible.windows community.windows   # if missing
+---
+- name: Harden Windows Server - CIS Microsoft Windows Server 2022 Benchmark v2.0.0
+  hosts: win_server
+  gather_facts: false
+  tasks:
+  # --- CIS 1: Account Policies ---
+# Sets all nine local account-policy values at once via secedit (System Access): password history,
+# ages, length, complexity, reversible encryption, and the lockout threshold, duration and reset
+# window.
+  - name: Set account policies (CIS 1.1.1 - 1.2.3)
+    community.windows.win_security_policy:
+      section: System Access
+      key: '{{ item.key }}'
+      value: '{{ item.value }}'
+    loop:
+    - key: PasswordHistorySize
+      value: 24
+    - key: MaximumPasswordAge
+      value: 365
+    - key: MinimumPasswordAge
+      value: 1
+    - key: MinimumPasswordLength
+      value: 14
+    - key: PasswordComplexity
+      value: 1
+    - key: ClearTextPassword
+      value: 0
+    - key: LockoutBadCount
+      value: 5
+    - key: ResetLockoutCount
+      value: 15
+    - key: LockoutDuration
+      value: 15
+# This setting determines whether the minimum password length setting can be increased beyond the
+# legacy limit of 14 characters.
+  - name: CIS 1.1.6 / Wazuh 27004 - Enable 'Relax minimum password length limits'
+    ansible.windows.win_regedit:
+      path: HKLM:\System\CurrentControlSet\Control\SAM
+      name: RelaxMinimumPasswordLengthLimits
+      data: 1
+      type: dword
+# Runs "net accounts" to display the account policy now in effect, so the run output proves the values
+# above actually applied.
+  - name: Show applied account policy
+    ansible.windows.win_command: net accounts
+    register: net_accounts
+    changed_when: false
+# Prints the "net accounts" output from the previous task.
+  - name: Display account policy
+    ansible.builtin.debug:
+      var: net_accounts.stdout_lines
+  # --- CIS 2.3: Security Options ---
+# This setting prevents users from adding new Microsoft accounts on this computer.
+  - name: 'CIS 2.3.1.1 / Wazuh 27008 - Ensure ''Accounts: Block Microsoft accounts'' is set to ''Users can''t add or log on'
+    ansible.windows.win_regedit:
+      path: HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\System
+      name: NoConnectedUser
+      data: 3
+      type: dword
+# This setting determines whether the account name of the last user to log on to the client computers
+# in your organization will be displayed in each computer's respective Windows logon screen.
+  - name: 'CIS 2.3.7.2 / Wazuh 27029 - Ensure ''Interactive logon: Don''t display last signed-in'' is set to ''Enabled''.'
+    ansible.windows.win_regedit:
+      path: HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\System
+      name: DontDisplayLastUserName
+      data: 1
+      type: dword
+# Windows notices inactivity of a logon session, and if the amount of inactive time exceeds the
+# inactivity limit, then the screen saver will run, locking the session.
+  - name: 'CIS 2.3.7.3 / Wazuh 27030 - Ensure ''Interactive logon: Machine inactivity limit'' is set to ''900 or fewer sec'
+    ansible.windows.win_regedit:
+      path: HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\System
+      name: InactivityTimeoutSecs
+      data: 900
+      type: dword
+# This setting determines whether a user can log on to a Windows domain using cached account
+# information.
+  - name: 'CIS 2.3.7.6 / Wazuh 27033 - Ensure ''Interactive logon: Number of previous logons to cache (in case domain co'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon
+      name: CachedLogonsCount
+      data: 4
+      type: dword
+# Logon information is required to unlock a locked computer.
+  - name: 'CIS 2.3.7.8 / Wazuh 27035 - Ensure ''Interactive logon: Require Domain Controller Authentication to unlock wo'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon
+      name: ForceUnlockLogon
+      data: 1
+      type: dword
+# This setting determines what happens when the smart card for a logged-on user is removed from the
+# smart card reader.
+  - name: 'CIS 2.3.7.9 / Wazuh 27036 - Ensure ''Interactive logon: Smart card removal behavior'' is set to ''Lock Workstat'
+    ansible.windows.win_regedit:
+      path: HKLM:\Software\Microsoft\Windows NT\CurrentVersion\Winlogon
+      name: ScRemoveOption
+      data: 1
+      type: dword
+# This setting determines whether packet signing is required by the SMB client component.
+  - name: 'CIS 2.3.8.1 / Wazuh 27037 - Ensure ''Microsoft network client: Digitally sign communications (always)'' is set'
+    ansible.windows.win_regedit:
+      path: HKLM:\System\CurrentControlSet\Services\LanmanWorkstation\Parameters
+      name: RequireSecuritySignature
+      data: 1
+      type: dword
+# This setting determines whether packet signing is required by the SMB server component.
+  - name: 'CIS 2.3.9.2 / Wazuh 27041 - Ensure ''Microsoft network server: Digitally sign communications (always)'' is set'
+    ansible.windows.win_regedit:
+      path: HKLM:\System\CurrentControlSet\Services\LanManServer\Parameters
+      name: RequireSecuritySignature
+      data: 1
+      type: dword
+# This setting determines whether the SMB server will negotiate SMB packet signing with clients that
+# request it.
+  - name: 'CIS 2.3.9.3 / Wazuh 27042 - Ensure ''Microsoft network server: Digitally sign communications (if client agree'
+    ansible.windows.win_regedit:
+      path: HKLM:\System\CurrentControlSet\Services\LanManServer\Parameters
+      name: EnableSecuritySignature
+      data: 1
+      type: dword
+# This setting controls the level of validation a computer with shared folders or printers (the
+# server) performs on the service principal name (SPN) that is provided by the client computer when it
+# establishes a session using the server message block (SMB) protocol.
+  - name: 'CIS 2.3.9.5 / Wazuh 27044 - Ensure ''Microsoft network server: Server SPN target name validation level'' is se'
+    ansible.windows.win_regedit:
+      path: HKLM:\SYSTEM\CurrentControlSet\Services\LanManServer\Parameters
+      name: SMBServerNameHardeningLevel
+      data: 1
+      type: dword
+# This setting controls the ability of anonymous users to enumerate SAM accounts as well as shares.
+  - name: 'CIS 2.3.10.3 / Wazuh 27047 - Ensure ''Network access: Do not allow anonymous enumeration of SAM accounts and s'
+    ansible.windows.win_regedit:
+      path: HKLM:\SYSTEM\CurrentControlSet\Control\Lsa
+      name: RestrictAnonymous
+      data: 1
+      type: dword
+# This setting determines whether Credential Manager (formerly called Stored User Names and Passwords)
+# saves passwords or credentials for later use when it gains domain authentication.
+  - name: 'CIS 2.3.10.4 / Wazuh 27048 - Ensure ''Network access: Do not allow storage of passwords and credentials for ne'
+    ansible.windows.win_regedit:
+      path: HKLM:\SYSTEM\CurrentControlSet\Control\Lsa
+      name: DisableDomainCreds
+      data: 1
+      type: dword
+# This setting allows you to restrict remote RPC connections to SAM.
+  - name: 'CIS 2.3.10.11 / Wazuh 27055 - Ensure ''Network access: Restrict clients allowed to make remote calls to SAM'' is'
+    ansible.windows.win_regedit:
+      path: HKLM:\SYSTEM\CurrentControlSet\Control\Lsa
+      name: restrictremotesam
+      data: O:BAG:BAD:(A;;RC;;;BA)
+      type: string
+# This setting determines whether Local System services that use Negotiate when reverting to NTLM
+# authentication can use the computer identity.
+  - name: 'CIS 2.3.11.1 / Wazuh 27058 - Ensure ''Network security: Allow Local System to use computer identity for NTLM'' '
+    ansible.windows.win_regedit:
+      path: HKLM:\System\CurrentControlSet\Control\Lsa
+      name: UseMachineId
+      data: 1
+      type: dword
+# This setting allows you to set the encryption types that Kerberos is allowed to use.
+  - name: 'CIS 2.3.11.4 / Wazuh 27061 - Ensure ''Network security: Configure encryption types allowed for Kerberos'' is se'
+    ansible.windows.win_regedit:
+      path: HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\System\Kerberos\Parameters
+      name: SupportedEncryptionTypes
+      data: 2147483640
+      type: dword
+# LAN Manager (LM) was a family of early Microsoft client/server software (predating Windows NT) that
+# allowed users to link personal computers together on a single network.
+  - name: 'CIS 2.3.11.7 / Wazuh 27063 - Ensure ''Network security: LAN Manager authentication level'' is set to ''Send NTLM'
+    ansible.windows.win_regedit:
+      path: HKLM:\System\CurrentControlSet\Control\Lsa
+      name: LmCompatibilityLevel
+      data: 5
+      type: dword
+# This setting determines which behaviors are allowed by servers for applications using the NTLM
+# Security Support Provider (SSP).
+  - name: 'CIS 2.3.11.10 / Wazuh 27066 - Ensure ''Network security: Minimum session security for NTLM SSP based (including'
+    ansible.windows.win_regedit:
+      path: HKLM:\System\CurrentControlSet\Control\Lsa\MSV1_0
+      name: NTLMMinServerSec
+      data: 537395200
+      type: dword
+# This setting controls the behavior of Admin Approval Mode for the built-in Administrator account.
+  - name: 'CIS 2.3.17.1 / Wazuh 27070 - Ensure ''User Account Control: Admin Approval Mode for the Built-in Administrator'
+    ansible.windows.win_regedit:
+      path: HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\System
+      name: FilterAdministratorToken
+      data: 1
+      type: dword
+# This setting controls the behavior of the elevation prompt for administrators.
+  - name: 'CIS 2.3.17.2 / Wazuh 27071 - Ensure ''User Account Control: Behavior of the elevation prompt for administrator'
+    ansible.windows.win_regedit:
+      path: HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\System
+      name: ConsentPromptBehaviorAdmin
+      data: 2
+      type: dword
+# This setting controls the behavior of the elevation prompt for standard users.
+  - name: 'CIS 2.3.17.3 / Wazuh 27072 - Ensure ''User Account Control: Behavior of the elevation prompt for standard user'
+    ansible.windows.win_regedit:
+      path: HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\System
+      name: ConsentPromptBehaviorUser
+      data: 0
+      type: dword
+  # --- CIS 17 prerequisite, then Advanced Audit Policy ---
+# This setting allows administrators to enable the more precise auditing capabilities present in
+# Windows Vista.
+  - name: CIS 2.3.2.1 / Wazuh 27013 - Force audit policy subcategory settings to override category settings
+    ansible.windows.win_regedit:
+      path: HKLM:\System\CurrentControlSet\Control\Lsa
+      name: SCENoApplyLegacyAuditPolicy
+      data: 1
+      type: dword
+# This subcategory reports the results of validation tests on credentials submitted for a user account
+# logon request.
+  - name: CIS 17.1.1 / Wazuh 27106 - Audit Credential Validation (Success and Failure)
+    ansible.windows.win_command: auditpol /set /subcategory:"Credential Validation" /success:enable /failure:enable
+# This setting allows you to audit events generated by changes to application groups such as the
+# following: - Application group is created, changed, or deleted.
+  - name: CIS 17.2.1 / Wazuh 27109 - Audit Application Group Management (Success and Failure)
+    ansible.windows.win_command: auditpol /set /subcategory:"Application Group Management" /success:enable /failure:enable
+# This subcategory reports each event of user account management, such as when a user account is
+# created, changed, or deleted; a user account is renamed, disabled, or enabled; or a password is set
+# or changed.
+  - name: CIS 17.2.6 / Wazuh 27114 - Audit User Account Management (Success and Failure)
+    ansible.windows.win_command: auditpol /set /subcategory:"User Account Management" /success:enable /failure:enable
+# This setting allows you to audit when plug and play detects an external device.
+  - name: CIS 17.3.1 / Wazuh 27115 - Audit Plug and Play Events (Success)
+    ansible.windows.win_command: auditpol /set /subcategory:"Plug and Play Events" /success:enable
+# This subcategory reports the creation of a process and the name of the program or user that created
+# it.
+  - name: CIS 17.3.2 / Wazuh 27116 - Audit Process Creation (Success)
+    ansible.windows.win_command: auditpol /set /subcategory:"Process Creation" /success:enable
+# This subcategory reports when a user's account is locked out as a result of too many failed logon
+# attempts.
+  - name: CIS 17.5.1 / Wazuh 27119 - Audit Account Lockout (Failure)
+    ansible.windows.win_command: auditpol /set /subcategory:"Account Lockout" /failure:enable
+# This policy allows you to audit the group membership information in the user's logon token.
+  - name: CIS 17.5.2 / Wazuh 27120 - Audit Group Membership (Success)
+    ansible.windows.win_command: auditpol /set /subcategory:"Group Membership" /success:enable
+# This subcategory reports other logon/logoff-related events, such as Remote Desktop Services session
+# disconnects and reconnects, using RunAs to run processes under a different account, and locking and
+# unlocking a workstation.
+  - name: CIS 17.5.5 / Wazuh 27123 - Audit Other Logon/Logoff Events (Success and Failure)
+    ansible.windows.win_command: auditpol /set /subcategory:"Other Logon/Logoff Events" /success:enable /failure:enable
+# This subcategory allows you to audit attempts to access files and folders on a shared folder.
+  - name: CIS 17.6.1 / Wazuh 27125 - Audit Detailed File Share (Failure)
+    ansible.windows.win_command: auditpol /set /subcategory:"Detailed File Share" /failure:enable
+# This setting allows you to audit attempts to access a shared folder.
+  - name: CIS 17.6.2 / Wazuh 27126 - Audit File Share (Success and Failure)
+    ansible.windows.win_command: auditpol /set /subcategory:"File Share" /success:enable /failure:enable
+# This setting allows you to audit events generated by the management of task scheduler jobs or COM+
+# objects.
+  - name: CIS 17.6.3 / Wazuh 27127 - Audit Other Object Access Events (Success and Failure)
+    ansible.windows.win_command: auditpol /set /subcategory:"Other Object Access Events" /success:enable /failure:enable
+# This setting allows you to audit user attempts to access file system objects on a removable storage
+# device.
+  - name: CIS 17.6.4 / Wazuh 27128 - Audit Removable Storage (Success and Failure)
+    ansible.windows.win_command: auditpol /set /subcategory:"Removable Storage" /success:enable /failure:enable
+# This subcategory reports changes in authorization policy.
+  - name: CIS 17.7.3 / Wazuh 27131 - Audit Authorization Policy Change (Success)
+    ansible.windows.win_command: auditpol /set /subcategory:"Authorization Policy Change" /success:enable
+# This subcategory determines whether the operating system generates audit events when changes are
+# made to policy rules for the Microsoft Protection Service (MPSSVC.exe).
+  - name: CIS 17.7.4 / Wazuh 27132 - Audit MPSSVC Rule-Level Policy Change (Success and Failure)
+    ansible.windows.win_command: auditpol /set /subcategory:"MPSSVC Rule-Level Policy Change" /success:enable /failure:enable
+# This subcategory contains events about EFS Data Recovery Agent policy changes, changes in Windows
+# Filtering Platform filter, status on Security policy settings updates for local Group Policy
+# settings, Central Access Policy changes, and detailed troubleshooting events for...
+  - name: CIS 17.7.5 / Wazuh 27133 - Audit Other Policy Change Events (Failure)
+    ansible.windows.win_command: auditpol /set /subcategory:"Other Policy Change Events" /failure:enable
+# This subcategory reports when a user account or service uses a sensitive privilege.
+  - name: CIS 17.8.1 / Wazuh 27134 - Audit Sensitive Privilege Use (Success and Failure)
+    ansible.windows.win_command: auditpol /set /subcategory:"Sensitive Privilege Use" /success:enable /failure:enable
+# This subcategory reports on the activities of the Internet Protocol security (IPsec) driver.
+  - name: CIS 17.9.1 / Wazuh 27135 - Audit IPsec Driver (Success and Failure)
+    ansible.windows.win_command: auditpol /set /subcategory:"IPsec Driver" /success:enable /failure:enable
+# This subcategory reports the loading of extension code such as authentication packages by the
+# security subsystem.
+  - name: CIS 17.9.4 / Wazuh 27138 - Audit Security System Extension (Success)
+    ansible.windows.win_command: auditpol /set /subcategory:"Security System Extension" /success:enable
+  # --- CIS 5: System Services ---
+# This service spools print jobs and handles interaction with printers.
+  - name: CIS 5.2 / Wazuh 27079 - Disable Print Spooler service (MS only)
+    ansible.windows.win_service:
+      name: Spooler
+      state: stopped
+      start_mode: disabled
+  # --- CIS 9: Windows Firewall ---
+# Select On (recommended) to have Windows Firewall with Advanced Security use the settings for this
+# profile to filter network traffic.
+  - name: 'CIS 9.1.1 / Wazuh 27080 - Ensure ''Windows Firewall: Domain: Firewall state'' is set to ''On (recommended)''.'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\DomainProfile
+      name: EnableFirewall
+      data: 1
+      type: dword
+# This setting determines the behavior for inbound connections that do not match an inbound firewall
+# rule.
+  - name: 'CIS 9.1.2 / Wazuh 27081 - Ensure ''Windows Firewall: Domain: Inbound connections'' is set to ''Block (default'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\DomainProfile
+      name: DefaultInboundAction
+      data: 1
+      type: dword
+# This setting determines the behavior for outbound connections that do not match an outbound firewall
+# rule.
+  - name: 'CIS 9.1.3 / Wazuh 27082 - Ensure ''Windows Firewall: Domain: Outbound connections'' is set to ''Allow (defaul'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\DomainProfile
+      name: DefaultOutboundAction
+      data: 0
+      type: dword
+# Select this option to have Windows Firewall with Advanced Security display notifications to the user
+# when a program is blocked from receiving inbound connections.
+  - name: 'CIS 9.1.4 / Wazuh 27083 - Ensure ''Windows Firewall: Domain: Settings: Display a notification'' is set to ''N'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\DomainProfile
+      name: DisableNotifications
+      data: 1
+      type: dword
+# Use this option to specify the path and name of the file in which Windows Firewall will write its
+# log information.
+  - name: 'CIS 9.1.5 / Wazuh 27084 - Ensure ''Windows Firewall: Domain: Logging: Name'' is set to ''%SystemRoot%\System3'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\DomainProfile\Logging
+      name: LogFilePath
+      data: '%SystemRoot%\System32\logfiles\firewall\domainfw.log'
+      type: string
+# Use this option to specify the size limit of the file in which Windows Firewall will write its log
+# information.
+  - name: 'CIS 9.1.6 / Wazuh 27085 - Ensure ''Windows Firewall: Domain: Logging: Size limit (KB)'' is set to ''16,384 KB'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\DomainProfile\Logging
+      name: LogFileSize
+      data: 16384
+      type: dword
+# Use this option to log when Windows Firewall with Advanced Security discards an inbound packet for
+# any reason.
+  - name: 'CIS 9.1.7 / Wazuh 27086 - Ensure ''Windows Firewall: Domain: Logging: Log dropped packets'' is set to ''Yes''.'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\DomainProfile\Logging
+      name: LogDroppedPackets
+      data: 1
+      type: dword
+# Use this option to log when Windows Firewall with Advanced Security allows an inbound connection.
+  - name: 'CIS 9.1.8 / Wazuh 27087 - Ensure ''Windows Firewall: Domain: Logging: Log successful connections'' is set to'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\DomainProfile\Logging
+      name: LogSuccessfulConnections
+      data: 1
+      type: dword
+# Select On (recommended) to have Windows Firewall with Advanced Security use the settings for this
+# profile to filter network traffic.
+  - name: 'CIS 9.2.1 / Wazuh 27088 - Ensure ''Windows Firewall: Private: Firewall state'' is set to ''On (recommended)''.'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\PrivateProfile
+      name: EnableFirewall
+      data: 1
+      type: dword
+# This setting determines the behavior for inbound connections that do not match an inbound firewall
+# rule.
+  - name: 'CIS 9.2.2 / Wazuh 27089 - Ensure ''Windows Firewall: Private: Inbound connections'' is set to ''Block (defaul'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\PrivateProfile
+      name: DefaultInboundAction
+      data: 1
+      type: dword
+# This setting determines the behavior for outbound connections that do not match an outbound firewall
+# rule.
+  - name: 'CIS 9.2.3 / Wazuh 27090 - Ensure ''Windows Firewall: Private: Outbound connections'' is set to ''Allow (defau'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\PrivateProfile
+      name: DefaultOutboundAction
+      data: 0
+      type: dword
+# Select this option to have Windows Firewall with Advanced Security display notifications to the user
+# when a program is blocked from receiving inbound connections.
+  - name: 'CIS 9.2.4 / Wazuh 27091 - Ensure ''Windows Firewall: Private: Settings: Display a notification'' is set to '''
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\PrivateProfile
+      name: DisableNotifications
+      data: 1
+      type: dword
+# Use this option to specify the path and name of the file in which Windows Firewall will write its
+# log information.
+  - name: 'CIS 9.2.5 / Wazuh 27092 - Ensure ''Windows Firewall: Private: Logging: Name'' is set to ''%SystemRoot%\System'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\PrivateProfile\Logging
+      name: LogFilePath
+      data: '%SystemRoot%\System32\logfiles\firewall\privatefw.log'
+      type: string
+# Use this option to specify the size limit of the file in which Windows Firewall will write its log
+# information.
+  - name: 'CIS 9.2.6 / Wazuh 27093 - Ensure ''Windows Firewall: Private: Logging: Size limit (KB)'' is set to ''16,384 K'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\PrivateProfile\Logging
+      name: LogFileSize
+      data: 16384
+      type: dword
+# Use this option to log when Windows Firewall with Advanced Security discards an inbound packet for
+# any reason.
+  - name: 'CIS 9.2.7 / Wazuh 27094 - Ensure ''Windows Firewall: Private: Logging: Log dropped packets'' is set to ''Yes'''
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\PrivateProfile\Logging
+      name: LogDroppedPackets
+      data: 1
+      type: dword
+# Use this option to log when Windows Firewall with Advanced Security allows an inbound connection.
+  - name: 'CIS 9.2.8 / Wazuh 27095 - Ensure ''Windows Firewall: Private: Logging: Log successful connections'' is set t'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\PrivateProfile\Logging
+      name: LogSuccessfulConnections
+      data: 1
+      type: dword
+# Select On (recommended) to have Windows Firewall with Advanced Security use the settings for this
+# profile to filter network traffic.
+  - name: 'CIS 9.3.1 / Wazuh 27096 - Ensure ''Windows Firewall: Public: Firewall state'' is set to ''On (recommended)''.'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\PublicProfile
+      name: EnableFirewall
+      data: 1
+      type: dword
+# This setting determines the behavior for inbound connections that do not match an inbound firewall
+# rule.
+  - name: 'CIS 9.3.2 / Wazuh 27097 - Ensure ''Windows Firewall: Public: Inbound connections'' is set to ''Block (default'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\PublicProfile
+      name: DefaultInboundAction
+      data: 1
+      type: dword
+# Select this option to have Windows Firewall with Advanced Security display notifications to the user
+# when a program is blocked from receiving inbound connections.
+  - name: 'CIS 9.3.4 / Wazuh 27099 - Ensure ''Windows Firewall: Public: Settings: Display a notification'' is set to ''N'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\PublicProfile
+      name: DisableNotifications
+      data: 1
+      type: dword
+# Use this option to specify the path and name of the file in which Windows Firewall will write its
+# log information.
+  - name: 'CIS 9.3.7 / Wazuh 27102 - Ensure ''Windows Firewall: Public: Logging: Name'' is set to ''%SystemRoot%\System3'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\PublicProfile\Logging
+      name: LogFilePath
+      data: '%SystemRoot%\System32\logfiles\firewall\publicfw.log'
+      type: string
+# Use this option to specify the size limit of the file in which Windows Firewall will write its log
+# information.
+  - name: 'CIS 9.3.8 / Wazuh 27103 - Ensure ''Windows Firewall: Public: Logging: Size limit (KB)'' is set to ''16,384 KB'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\PublicProfile\Logging
+      name: LogFileSize
+      data: 16384
+      type: dword
+# Use this option to log when Windows Firewall with Advanced Security discards an inbound packet for
+# any reason.
+  - name: 'CIS 9.3.9 / Wazuh 27104 - Ensure ''Windows Firewall: Public: Logging: Log dropped packets'' is set to ''Yes''.'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\PublicProfile\Logging
+      name: LogDroppedPackets
+      data: 1
+      type: dword
+# Use this option to log when Windows Firewall with Advanced Security allows an inbound connection.
+  - name: 'CIS 9.3.10 / Wazuh 27105 - Ensure ''Windows Firewall: Public: Logging: Log successful connections'' is set to'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\PublicProfile\Logging
+      name: LogSuccessfulConnections
+      data: 1
+      type: dword
+  # --- CIS 18: Administrative Templates ---
+# Disables the lock screen camera toggle switch in PC Settings and prevents a camera from being
+# invoked on the lock screen.
+  - name: CIS 18.1.1.1 / Wazuh 27140 - Ensure 'Prevent enabling lock screen camera' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization
+      name: NoLockScreenCamera
+      data: 1
+      type: dword
+# Disables the lock screen slide show settings in PC Settings and prevents a slide show from playing
+# on the lock screen.
+  - name: CIS 18.1.1.2 / Wazuh 27141 - Ensure 'Prevent enabling lock screen slide show' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization
+      name: NoLockScreenSlideshow
+      data: 1
+      type: dword
+# This policy enables the automatic learning component of input personalization that includes speech,
+# inking, and typing.
+  - name: CIS 18.1.2.2 / Wazuh 27142 - Ensure 'Allow users to enable online speech recognition services' is set to 'Dis
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\InputPersonalization
+      name: AllowInputPersonalization
+      data: 0
+      type: dword
+# This setting configures the retrieval of online tips and help for the Settings app.
+  - name: CIS 18.1.3 / Wazuh 27143 - Ensure 'Allow Online Tips' is set to 'Disabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer
+      name: AllowOnlineTips
+      data: 0
+      type: dword
+# This setting controls whether local accounts can be used for remote administration via network logon
+# (e.g., NET USE, connecting to C$, etc.).
+  - name: CIS 18.4.1 / Wazuh 27150 - Ensure 'Apply UAC restrictions to local accounts on network logons' is set to 'E
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System
+      name: LocalAccountTokenFilterPolicy
+      data: 0
+      type: dword
+# This setting controls packet level privacy for Remote Procedure Call (RPC) incoming connections.
+  - name: 'CIS 18.4.2 / Wazuh 27151 - Ensure ''Configure RPC packet level privacy setting for incoming connections'' is '
+    ansible.windows.win_regedit:
+      path: HKLM:\SYSTEM\CurrentControlSet\Control\Print
+      name: RpcAuthnLevelPrivacyEnabled
+      data: 1
+      type: dword
+# This setting configures the start type for the Server Message Block version 1 (SMBv1) client driver
+# service (MRxSmb10), which is recommended to be disabled.
+  - name: 'CIS 18.4.3 / Wazuh 27152 - Ensure ''Configure SMB v1 client driver'' is set to ''Enabled: Disable driver (reco'
+    ansible.windows.win_regedit:
+      path: HKLM:\SYSTEM\CurrentControlSet\Services\mrxsmb10
+      name: Start
+      data: 4
+      type: dword
+# This setting configures the server-side processing of the Server Message Block version 1 (SMBv1)
+# protocol.
+  - name: CIS 18.4.4 / Wazuh 27153 - Ensure 'Configure SMB v1 server' is set to 'Disabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters
+      name: SMB1
+      data: 0
+      type: dword
+# This setting determines which method NetBIOS over TCP/IP (NetBT) uses to register and resolve names.
+  - name: 'CIS 18.4.6 / Wazuh 27155 - Ensure ''NetBT NodeType configuration'' is set to ''Enabled: P-node (recommended)''.'
+    ansible.windows.win_regedit:
+      path: HKLM:\SYSTEM\CurrentControlSet\Services\NetBT\Parameters
+      name: NodeType
+      data: 2
+      type: dword
+# IP source routing is a mechanism that allows the sender to determine the IP route that a datagram
+# should follow through the network.
+  - name: 'CIS 18.5.2 / Wazuh 27158 - Ensure ''MSS: (DisableIPSourceRouting IPv6) IP source routing protection level (p'
+    ansible.windows.win_regedit:
+      path: HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters
+      name: DisableIPSourceRouting
+      data: 2
+      type: dword
+# IP source routing is a mechanism that allows the sender to determine the IP route that a datagram
+# should take through the network.
+  - name: 'CIS 18.5.3 / Wazuh 27159 - Ensure ''MSS: (DisableIPSourceRouting) IP source routing protection level (protec'
+    ansible.windows.win_regedit:
+      path: HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters
+      name: DisableIPSourceRouting
+      data: 2
+      type: dword
+# Internet Control Message Protocol (ICMP) redirects cause the IPv4 stack to plumb host routes.
+  - name: 'CIS 18.5.4 / Wazuh 27160 - Ensure ''MSS: (EnableICMPRedirect) Allow ICMP redirects to override OSPF generate'
+    ansible.windows.win_regedit:
+      path: HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters
+      name: EnableICMPRedirect
+      data: 0
+      type: dword
+# This value controls how often TCP attempts to verify that an idle connection is still intact by
+# sending a keep-alive packet.
+  - name: 'CIS 18.5.5 / Wazuh 27161 - Ensure ''MSS: (KeepAliveTime) How often keep-alive packets are sent in millisecon'
+    ansible.windows.win_regedit:
+      path: HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters
+      name: KeepAliveTime
+      data: 300000
+      type: dword
+# NetBIOS over TCP/IP is a network protocol that among other things provides a way to easily resolve
+# NetBIOS names that are registered on Windows-based systems to the IP addresses that are configured
+# on those systems.
+  - name: 'CIS 18.5.6 / Wazuh 27162 - Ensure ''MSS: (NoNameReleaseOnDemand) Allow the computer to ignore NetBIOS name r'
+    ansible.windows.win_regedit:
+      path: HKLM:\SYSTEM\CurrentControlSet\Services\NetBT\Parameters
+      name: NoNameReleaseOnDemand
+      data: 1
+      type: dword
+# This setting is used to enable or disable the Internet Router Discovery Protocol (IRDP), which
+# allows the system to detect and configure default gateway addresses automatically as described in
+# RFC 1256 on a per-interface basis.
+  - name: 'CIS 18.5.7 / Wazuh 27163 - Ensure ''MSS: (PerformRouterDiscovery) Allow IRDP to detect and configure Default'
+    ansible.windows.win_regedit:
+      path: HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters
+      name: PerformRouterDiscovery
+      data: 0
+      type: dword
+# The DLL search order can be configured to search for DLLs that are requested by running processes in
+# one of two ways: - Search folders specified in the system path first, and then search the current
+# working folder.
+  - name: 'CIS 18.5.8 / Wazuh 27164 - Ensure ''MSS: (SafeDllSearchMode) Enable Safe DLL search mode (recommended)'' is s'
+    ansible.windows.win_regedit:
+      path: HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager
+      name: SafeDllSearchMode
+      data: 1
+      type: dword
+# Windows includes a grace period between when the screen saver is launched and when the console is
+# actually locked automatically when screen saver locking is enabled.
+  - name: 'CIS 18.5.9 / Wazuh 27165 - Ensure ''MSS: (ScreenSaverGracePeriod) The time in seconds before the screen save'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon
+      name: ScreenSaverGracePeriod
+      data: 5
+      type: dword
+# This setting controls the number of times that TCP retransmits an individual data segment (non-
+# connect segment) before the connection is aborted.
+  - name: 'CIS 18.5.10 / Wazuh 27166 - Ensure ''MSS: (TcpMaxDataRetransmissions IPv6) How many times unacknowledged data'
+    ansible.windows.win_regedit:
+      path: HKLM:\SYSTEM\CurrentControlSet\Services\TCPIP6\Parameters
+      name: TcpMaxDataRetransmissions
+      data: 3
+      type: dword
+# This setting controls the number of times that TCP retransmits an individual data segment (non-
+# connect segment) before the connection is aborted.
+  - name: 'CIS 18.5.11 / Wazuh 27167 - Ensure ''MSS: (TcpMaxDataRetransmissions) How many times unacknowledged data is r'
+    ansible.windows.win_regedit:
+      path: HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters
+      name: TcpMaxDataRetransmissions
+      data: 3
+      type: dword
+# This setting can generate a security audit in the Security event log when the log reaches a user-
+# defined threshold.
+  - name: 'CIS 18.5.12 / Wazuh 27168 - Ensure ''MSS: (WarningLevel) Percentage threshold for the security event log at w'
+    ansible.windows.win_regedit:
+      path: HKLM:\SYSTEM\CurrentControlSet\Services\Eventlog\Security
+      name: WarningLevel
+      data: 90
+      type: dword
+# This setting determines if DNS over HTTPS (DoH) is used by the system.
+  - name: 'CIS 18.6.4.1 / Wazuh 27169 - Ensure ''Configure DNS over HTTPS (DoH) name resolution'' is set to ''Enabled: Allo'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient
+      name: DoHPolicy
+      data: 2
+      type: dword
+# This setting specifies if the Domain Name System (DNS) client will perform name resolution over
+# Network Basic Input/Output System (NetBIOS).
+  - name: 'CIS 18.6.4.2 / Wazuh 27170 - Ensure ''Configure NetBIOS settings'' is set to ''Enabled: Disable NetBIOS name res'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient
+      name: EnableNetbios
+      data: 2
+      type: dword
+# LLMNR is a secondary name resolution protocol.
+  - name: CIS 18.6.4.3 / Wazuh 27171 - Ensure 'Turn off multicast name resolution' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient
+      name: EnableMulticast
+      data: 0
+      type: dword
+# This setting determines whether Windows is allowed to download fonts and font catalog data from an
+# online font provider.
+  - name: CIS 18.6.5.1 / Wazuh 27172 - Ensure 'Enable Font Providers' is set to 'Disabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\System
+      name: EnableFontProviders
+      data: 0
+      type: dword
+# This setting determines if the SMB client will allow insecure guest logons to an SMB server.
+  - name: CIS 18.6.8.1 / Wazuh 27173 - Ensure 'Enable insecure guest logons' is set to 'Disabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\LanmanWorkstation
+      name: AllowInsecureGuestAuth
+      data: 0
+      type: dword
+# The Peer Name Resolution Protocol (PNRP) allows for distributed resolution of a name to an IPv6
+# address and port number.
+  - name: CIS 18.6.10.2 / Wazuh 27176 - Ensure 'Turn off Microsoft Peer-to-Peer Networking Services' is set to 'Enabled'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Peernet
+      name: Disabled
+      data: 1
+      type: dword
+# You can use this procedure to control a user's ability to install and configure a Network Bridge.
+  - name: CIS 18.6.11.2 / Wazuh 27177 - Ensure 'Prohibit installation and configuration of Network Bridge on your DNS do
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\Network Connections
+      name: NC_AllowNetBridge_NLA
+      data: 0
+      type: dword
+# Although this "legacy" setting traditionally applied to the use of Internet Connection Sharing (ICS)
+# in Windows 2000, Windows XP & Server 2003, this setting now freshly applies to the Mobile Hotspot
+# feature in Windows 10 & Server 2016.
+  - name: 'CIS 18.6.11.3 / Wazuh 27178 - Ensure ''Prohibit use of Internet Connection Sharing on your DNS domain network'' '
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\Network Connections
+      name: NC_ShowSharedAccessUI
+      data: 0
+      type: dword
+# This setting determines whether to require domain users to elevate when setting a network's
+# location.
+  - name: CIS 18.6.11.4 / Wazuh 27179 - Ensure 'Require domain users to elevate when setting a network's location' is se
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\Network Connections
+      name: NC_StdDomainUserSetLocation
+      data: 1
+      type: dword
+# This setting configures secure access to UNC paths.
+  - name: CIS 18.6.14.1 / Wazuh 27180 - Ensure 'Hardened UNC Paths' is set to 'Enabled, with "Require Mutual Authenticat
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\NetworkProvider\HardenedPaths
+      name: \\*\NETLOGON
+      data: RequireMutualAuthentication=1, RequireIntegrity=1
+      type: string
+# This setting configures secure access to UNC paths.
+  - name: CIS 18.6.14.1 / Wazuh 27180 - Ensure 'Hardened UNC Paths' is set to 'Enabled, with "Require Mutual Authenticat
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\NetworkProvider\HardenedPaths
+      name: \\*\SYSVOL
+      data: RequireMutualAuthentication=1, RequireIntegrity=1
+      type: string
+# Internet Protocol version 6 (IPv6) is a set of protocols that computers use to exchange information
+# over the Internet and over home and business networks.
+  - name: CIS 18.6.19.2.1 / Wazuh 27181 - Disable IPv6 (Ensure TCPIP6 Parameter 'DisabledComponents' is set to '0xff (255)
+    ansible.windows.win_regedit:
+      path: HKLM:\SYSTEM\CurrentControlSet\Services\TCPIP6\Parameters
+      name: DisabledComponents
+      data: 255
+      type: dword
+# This setting allows the configuration of wireless settings using Windows Connect Now (WCN).
+  - name: 'CIS 18.6.20.1 / Wazuh 27182 - Ensure ''Configuration of wireless settings using Windows Connect Now'' is set to '
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\WCN\Registrars
+      name: DisableFlashConfigRegistrar
+      data: 0
+      type: dword
+# This setting allows the configuration of wireless settings using Windows Connect Now (WCN).
+  - name: 'CIS 18.6.20.1 / Wazuh 27182 - Ensure ''Configuration of wireless settings using Windows Connect Now'' is set to '
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\WCN\Registrars
+      name: DisableInBand802DOT11Registrar
+      data: 0
+      type: dword
+# This setting allows the configuration of wireless settings using Windows Connect Now (WCN).
+  - name: 'CIS 18.6.20.1 / Wazuh 27182 - Ensure ''Configuration of wireless settings using Windows Connect Now'' is set to '
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\WCN\Registrars
+      name: DisableUPnPRegistrar
+      data: 0
+      type: dword
+# This setting allows the configuration of wireless settings using Windows Connect Now (WCN).
+  - name: 'CIS 18.6.20.1 / Wazuh 27182 - Ensure ''Configuration of wireless settings using Windows Connect Now'' is set to '
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\WCN\Registrars
+      name: DisableWPDRegistrar
+      data: 0
+      type: dword
+# This setting allows the configuration of wireless settings using Windows Connect Now (WCN).
+  - name: 'CIS 18.6.20.1 / Wazuh 27182 - Ensure ''Configuration of wireless settings using Windows Connect Now'' is set to '
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\WCN\Registrars
+      name: EnableRegistrars
+      data: 0
+      type: dword
+# This setting prohibits access to Windows Connect Now (WCN) wizards.
+  - name: CIS 18.6.20.2 / Wazuh 27183 - Ensure 'Prohibit access of the Windows Connect Now wizards' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\WCN\UI
+      name: DisableWcnUi
+      data: 1
+      type: dword
+# This setting prevents computers from establishing multiple simultaneous connections to either the
+# Internet or to a Windows domain.
+  - name: CIS 18.6.21.1 / Wazuh 27184 - Ensure 'Minimize the number of simultaneous connections to the Internet or a Win
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\WcmSvc\GroupPolicy
+      name: fMinimizeConnections
+      data: 3
+      type: dword
+# This setting prevents computers from connecting to both a domain based network and a non-domain
+# based network at the same time.
+  - name: CIS 18.6.21.2 / Wazuh 27185 - Ensure 'Prohibit connection to non-domain networks when connected to domain auth
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\WcmSvc\GroupPolicy
+      name: fBlockNonDomain
+      data: 1
+      type: dword
+# This setting controls whether the Print Spooler service will accept client connections.
+  - name: CIS 18.7.1 / Wazuh 27186 - Ensure 'Allow Print Spooler to accept client connections' is set to 'Disabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\Software\Policies\Microsoft\Windows NT\Printers
+      name: RegisterSpoolerRemoteRpcEndPoint
+      data: 2
+      type: dword
+# This setting determines whether Redirection Guard is enabled for the print spooler.
+  - name: 'CIS 18.7.2 / Wazuh 27187 - Ensure ''Configure Redirection Guard'' is set to ''Enabled: Redirection Guard Enabl'
+    ansible.windows.win_regedit:
+      path: HKLM:\Software\Policies\Microsoft\Windows NT\Printers
+      name: RedirectionguardPolicy
+      data: 1
+      type: dword
+# This setting controls which protocol and protocol settings to use for outgoing Remote Procedure Call
+# (RPC) connections to a remote print spooler.
+  - name: 'CIS 18.7.3 / Wazuh 27188 - Ensure ''Configure RPC connection settings: Protocol to use for outgoing RPC conn'
+    ansible.windows.win_regedit:
+      path: HKLM:\Software\Policies\Microsoft\Windows NT\Printers
+      name: RpcUseNamedPipeProtocol
+      data: 1
+      type: dword
+# This setting controls which protocol and protocol settings to use for outgoing Remote Procedure Call
+# (RPC) connections to a remote print spooler.
+  - name: 'CIS 18.7.4 / Wazuh 27189 - Ensure ''Configure RPC connection settings: Use authentication for outgoing RPC c'
+    ansible.windows.win_regedit:
+      path: HKLM:\Software\Policies\Microsoft\Windows NT\Printers
+      name: RpcAuthentication
+      data: 1
+      type: dword
+# This setting controls which protocols incoming Remote Procedure Call (RPC) connections to the print
+# spooler are allowed to use.
+  - name: 'CIS 18.7.5 / Wazuh 27190 - Ensure ''Configure RPC listener settings: Protocols to allow for incoming RPC con'
+    ansible.windows.win_regedit:
+      path: HKLM:\Software\Policies\Microsoft\Windows NT\Printers
+      name: RpcProtocols
+      data: 7
+      type: dword
+# This setting controls which protocols incoming Remote Procedure Call (RPC) connections to the print
+# spooler are allowed to use.
+  - name: 'CIS 18.7.6 / Wazuh 27191 - Ensure ''Configure RPC listener settings: Authentication protocol to use for inco'
+    ansible.windows.win_regedit:
+      path: HKLM:\Software\Policies\Microsoft\Windows NT\Printers
+      name: ForceKerberosForRpc
+      data: 1
+      type: dword
+# This setting controls which port is used for RPC over TCP for incoming connections to the print
+# spooler and outgoing connections to remote print spoolers.
+  - name: 'CIS 18.7.7 / Wazuh 27192 - Ensure ''Configure RPC over TCP port'' is set to ''Enabled: 0''.'
+    ansible.windows.win_regedit:
+      path: HKLM:\Software\Policies\Microsoft\Windows NT\Printers
+      name: RpcTcpPort
+      data: 65535
+      type: dword
+# This setting controls whether users who aren't Administrators can install print drivers on the
+# system.
+  - name: CIS 18.7.8 / Wazuh 27193 - Ensure 'Limits print driver installation to Administrators' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint
+      name: RestrictDriverInstallationToAdministrators
+      data: 1
+      type: dword
+# This setting manages how queue-specific files are processed during printer installation.
+  - name: 'CIS 18.7.9 / Wazuh 27194 - Ensure ''Manage processing of Queue-specific files'' is set to ''Enabled: Limit Que'
+    ansible.windows.win_regedit:
+      path: HKLM:\Software\Policies\Microsoft\Windows NT\Printers
+      name: CopyFilesPolicy
+      data: 1
+      type: dword
+# This setting blocks applications from using the network to send notifications to update tiles, tile
+# badges, toast, or raw notifications.
+  - name: CIS 18.8.1.1 / Wazuh 27197 - Ensure 'Turn off notifications network usage' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\PushNotifications
+      name: NoCloudApplicationNotification
+      data: 1
+      type: dword
+# This setting controls whether the process creation command line text is logged in security audit
+# events when a new process has been created.
+  - name: CIS 18.9.3.1 / Wazuh 27198 - Ensure 'Include command line in process creation events' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit
+      name: ProcessCreationIncludeCmdLine_Enabled
+      data: 1
+      type: dword
+# Some versions of the CredSSP protocol that is used by some applications (such as Remote Desktop
+# Connection) are vulnerable to an encryption oracle attack against the client.
+  - name: 'CIS 18.9.4.1 / Wazuh 27199 - Ensure ''Encryption Oracle Remediation'' is set to ''Enabled: Force Updated Clients'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\CredSSP\Parameters
+      name: AllowEncryptionOracle
+      data: 0
+      type: dword
+# Remote host allows delegation of non-exportable credentials.
+  - name: 'CIS 18.9.4.2 / Wazuh 27200 - Ensure ''Remote host allows delegation of non- exportable credentials'' is set to '
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\CredentialsDelegation
+      name: AllowProtectedCreds
+      data: 1
+      type: dword
+# This setting specifies whether Virtualization Based Security is enabled.
+  - name: CIS 18.9.5.1 / Wazuh 27201 - Ensure 'Turn On Virtualization Based Security' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard
+      name: EnableVirtualizationBasedSecurity
+      data: 1
+      type: dword
+# This setting specifies whether Virtualization Based Security (VBS) is enabled.
+  - name: 'CIS 18.9.5.2 / Wazuh 27202 - Ensure ''Turn On Virtualization Based Security: Select Platform Security Level'' i'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard
+      name: RequirePlatformSecurityFeatures
+      data: 3
+      type: dword
+# This setting enables virtualization based protection of Kernel Mode Code Integrity.
+  - name: 'CIS 18.9.5.3 / Wazuh 27203 - Ensure ''Turn On Virtualization Based Security: Virtualization Based Protection o'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard
+      name: HypervisorEnforcedCodeIntegrity
+      data: 1
+      type: dword
+# This option will only enable Virtualization Based Protection of Code Integrity on devices with UEFI
+# firmware support for the Memory Attributes Table.
+  - name: 'CIS 18.9.5.4 / Wazuh 27204 - Ensure ''Turn On Virtualization Based Security: Require UEFI Memory Attributes Ta'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard
+      name: HVCIMATRequired
+      data: 1
+      type: dword
+# This setting lets users turn on Credential Guard with virtualization-based security to help protect
+# credentials.
+  - name: 'CIS 18.9.5.5 / Wazuh 27205 - Ensure ''Turn On Virtualization Based Security: Credential Guard Configuration'' i'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard
+      name: LsaCfgFlags
+      data: 1
+      type: dword
+# Secure Launch protects the Virtualization Based Security environment from exploited vulnerabilities
+# in device firmware.
+  - name: 'CIS 18.9.5.7 / Wazuh 27207 - Ensure ''Turn On Virtualization Based Security: Secure Launch Configuration'' is s'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard
+      name: ConfigureSystemGuardLaunch
+      data: 1
+      type: dword
+# This setting allows you to prevent Windows from retrieving device metadata from the Internet.
+  - name: CIS 18.9.7.2 / Wazuh 27208 - Ensure 'Prevent device metadata retrieval from the Internet' is set to 'Enabled'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\Device Metadata
+      name: PreventDeviceMetadataFromNetwork
+      data: 1
+      type: dword
+# This setting allows you to specify which boot-start drivers are initialized based on a
+# classification determined by an Early Launch Antimalware boot-start driver.
+  - name: 'CIS 18.9.13.1 / Wazuh 27209 - Ensure ''Boot-Start Driver Initialization Policy'' is set to ''Enabled: Good, unkno'
+    ansible.windows.win_regedit:
+      path: HKLM:\SYSTEM\CurrentControlSet\Policies\EarlyLaunch
+      name: DriverLoadPolicy
+      data: 3
+      type: dword
+# The "Do not apply during periodic background processing" option prevents the system from updating
+# affected policies in the background while the computer is in use.
+  - name: 'CIS 18.9.19.2 / Wazuh 27210 - Ensure ''Configure registry policy processing: Do not apply during periodic backg'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\Group Policy\{35378EAC-683F-11D2-A89A-00C04FBBCFA2}
+      name: NoBackgroundPolicy
+      data: 0
+      type: dword
+# The "Process even if the Group Policy objects have not changed" option updates and reapplies
+# policies even if the policies have not changed.
+  - name: 'CIS 18.9.19.3 / Wazuh 27211 - Ensure ''Configure registry policy processing: Process even if the Group Policy o'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\Group Policy\{35378EAC-683F-11D2-A89A-00C04FBBCFA2}
+      name: NoGPOListChanges
+      data: 0
+      type: dword
+# This setting determines whether the Windows device is allowed to participate in cross-device
+# experiences (continue experiences).
+  - name: CIS 18.9.19.4 / Wazuh 27212 - Ensure 'Continue experiences on this device' is set to 'Disabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\System
+      name: EnableCdp
+      data: 0
+      type: dword
+# This setting controls whether the computer can download print driver packages over HTTP.
+  - name: CIS 18.9.20.1.1 / Wazuh 27214 - Ensure 'Turn off downloading of print drivers over HTTP' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers
+      name: DisableWebPnPDownload
+      data: 1
+      type: dword
+# This setting turns off data sharing from the handwriting recognition personalization tool.
+  - name: CIS 18.9.20.1.2 / Wazuh 27215 - Ensure 'Turn off handwriting personalization data sharing' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\TabletPC
+      name: PreventHandwritingDataSharing
+      data: 1
+      type: dword
+# Turns off the handwriting recognition error reporting tool.
+  - name: CIS 18.9.20.1.3 / Wazuh 27216 - Ensure 'Turn off handwriting recognition error reporting' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\HandwritingErrorReports
+      name: PreventHandwritingErrorReports
+      data: 1
+      type: dword
+# This setting specifies whether the Internet Connection Wizard can connect to Microsoft to download a
+# list of Internet Service Providers (ISPs).
+  - name: CIS 18.9.20.1.4 / Wazuh 27217 - Ensure 'Turn off Internet Connection Wizard if URL connection is referring to Mi
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\Internet Connection Wizard
+      name: ExitOnMSICW
+      data: 1
+      type: dword
+# This setting controls whether Windows will download a list of providers for the Web publishing and
+# online ordering wizards.
+  - name: CIS 18.9.20.1.5 / Wazuh 27218 - Ensure 'Turn off Internet download for Web publishing and online ordering wizard
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer
+      name: NoWebServices
+      data: 1
+      type: dword
+# This setting allows you to disable the client computer's ability to print over HTTP, which allows
+# the computer to print to printers on the intranet as well as the Internet.
+  - name: CIS 18.9.20.1.6 / Wazuh 27219 - Ensure 'Turn off printing over HTTP' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers
+      name: DisableHTTPPrinting
+      data: 1
+      type: dword
+# This setting specifies whether the Windows Registration Wizard connects to Microsoft.com for online
+# registration.
+  - name: CIS 18.9.20.1.7 / Wazuh 27220 - Ensure 'Turn off Registration if URL connection is referring to Microsoft.com' i
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\Registration Wizard Control
+      name: NoRegistration
+      data: 1
+      type: dword
+# This setting specifies whether Search Companion should automatically download content updates during
+# local and Internet searches.
+  - name: CIS 18.9.20.1.8 / Wazuh 27221 - Ensure 'Turn off Search Companion content file updates' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\SearchCompanion
+      name: DisableContentFileUpdates
+      data: 1
+      type: dword
+# This setting specifies whether the "Order Prints Online" task is available from Picture Tasks in
+# Windows folders.
+  - name: CIS 18.9.20.1.9 / Wazuh 27222 - Ensure 'Turn off the "Order Prints" picture task' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer
+      name: NoOnlinePrintsWizard
+      data: 1
+      type: dword
+# This setting specifies whether the tasks Publish this file to the Web, Publish this folder to the
+# Web, and Publish the selected items to the Web are available from File and Folder Tasks in Windows
+# folders.
+  - name: CIS 18.9.20.1.10 / Wazuh 27223 - Ensure 'Turn off the "Publish to Web" task for files and folders' is set to 'Ena
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer
+      name: NoPublishingWizard
+      data: 1
+      type: dword
+# This setting specifies whether Windows Messenger can collect anonymous information about how the
+# Windows Messenger software and service is used.
+  - name: 'CIS 18.9.20.1.11 / Wazuh 27224 - Ensure ''Turn off the Windows Messenger Customer Experience Improvement Program'' '
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Messenger\Client
+      name: CEIP
+      data: 2
+      type: dword
+# This setting specifies whether the Windows Customer Experience Improvement Program can collect
+# anonymous information about how Windows is used.
+  - name: CIS 18.9.20.1.12 / Wazuh 27225 - Ensure 'Turn off Windows Customer Experience Improvement Program' is set to 'Ena
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\SQMClient\Windows
+      name: CEIPEnable
+      data: 0
+      type: dword
+# This setting controls whether or not errors are reported to Microsoft.
+  - name: CIS 18.9.20.1.13 / Wazuh 27226 - Ensure 'Turn off Windows Error Reporting' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting
+      name: Disabled
+      data: 1
+      type: dword
+# This setting allows you to set support for Kerberos to attempt authentication using the certificate
+# for the device to the domain.
+  - name: 'CIS 18.9.23.1 / Wazuh 27227 - Ensure ''Support device authentication using certificate'' is set to ''Enabled: Aut'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\kerberos\parameters
+      name: DevicePKInitBehavior
+      data: 0
+      type: dword
+# This setting allows you to set support for Kerberos to attempt authentication using the certificate
+# for the device to the domain.
+  - name: 'CIS 18.9.23.1 / Wazuh 27227 - Ensure ''Support device authentication using certificate'' is set to ''Enabled: Aut'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\kerberos\parameters
+      name: DevicePKInitEnabled
+      data: 1
+      type: dword
+# This policy is intended to provide additional security against external DMA-capable devices.
+  - name: CIS 18.9.24.1 / Wazuh 27228 - Ensure 'Enumeration policy for external devices incompatible with Kernel DMA Pro
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\Kernel DMA Protection
+      name: DeviceEnumerationPolicy
+      data: 0
+      type: dword
+# This setting controls the configuration under which the Local Security Authority Subsystem Service
+# (LSASS) will load custom Security Support Provider/Authentication Package (SSP/AP).
+  - name: CIS 18.9.25.1 / Wazuh 27229 - Ensure 'Allow Custom SSPs and APs to be loaded into LSASS' is set to 'Disabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\System
+      name: AllowCustomSSPsAPs
+      data: 0
+      type: dword
+# This setting controls whether the Local Security Authority Subservice Service (LSASS) runs in
+# protected mode and also has the option to lock in protected mode with Unified Extensible Firmware
+# Interface (UEFI).
+  - name: 'CIS 18.9.25.2 / Wazuh 27230 - Ensure ''Configures LSASS to run as a protected process'' is set to ''Enabled: Enab'
+    ansible.windows.win_regedit:
+      path: HKLM:\SYSTEM\CurrentControlSet\Control\Lsa
+      name: RunAsPPL
+      data: 1
+      type: dword
+# This policy prevents automatic copying of user input methods to the system account for use on the
+# sign-in screen.
+  - name: CIS 18.9.26.1 / Wazuh 27231 - Ensure 'Disallow copying of user input methods to the system account for sign-in
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Control Panel\International
+      name: BlockUserInputMethodsForSignIn
+      data: 1
+      type: dword
+# This policy prevents the user from showing account details (email address or user name) on the sign-
+# in screen.
+  - name: CIS 18.9.27.1 / Wazuh 27232 - Ensure 'Block user from showing account details on sign-in' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\System
+      name: BlockUserFromShowingAccountDetailsOnSignin
+      data: 1
+      type: dword
+# This setting allows you to control whether anyone can interact with available networks UI on the
+# logon screen.
+  - name: CIS 18.9.27.2 / Wazuh 27233 - Ensure 'Do not display network selection UI' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\System
+      name: DontDisplayNetworkSelectionUI
+      data: 1
+      type: dword
+# This setting prevents connected users from being enumerated on domain-joined computers.
+  - name: CIS 18.9.27.3 / Wazuh 27234 - Ensure 'Do not enumerate connected users on domain-joined computers' is set to '
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\System
+      name: DontEnumerateConnectedUsers
+      data: 1
+      type: dword
+# This setting allows you to prevent app notifications from appearing on the lock screen.
+  - name: CIS 18.9.27.5 / Wazuh 27236 - Ensure 'Turn off app notifications on the lock screen' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\System
+      name: DisableLockScreenAppNotifications
+      data: 1
+      type: dword
+# This setting allows you to control whether a domain user can sign in using a picture password.
+  - name: CIS 18.9.27.6 / Wazuh 27237 - Ensure 'Turn off picture password sign-in' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\System
+      name: BlockDomainPicturePassword
+      data: 1
+      type: dword
+# This setting determines whether Clipboard contents can be synchronized across devices.
+  - name: CIS 18.9.30.1 / Wazuh 27239 - Ensure 'Allow Clipboard synchronization across devices' is set to 'Disabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\System
+      name: AllowCrossDeviceClipboard
+      data: 0
+      type: dword
+# This setting determines whether published User Activities can be uploaded to the cloud.
+  - name: CIS 18.9.30.2 / Wazuh 27240 - Ensure 'Allow upload of User Activities' is set to 'Disabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\System
+      name: UploadUserActivities
+      data: 0
+      type: dword
+# This setting allows you to control the network connectivity state in standby on modern standby-
+# capable systems.
+  - name: CIS 18.9.32.6.1 / Wazuh 27241 - Ensure 'Allow network connectivity during connected-standby (on battery)' is set
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Power\PowerSettings\f15576e8-98b7-4186-b944-eafa664402d9
+      name: DCSettingIndex
+      data: 0
+      type: dword
+# This setting allows you to control the network connectivity state in standby on modern standby-
+# capable systems.
+  - name: CIS 18.9.32.6.2 / Wazuh 27242 - Ensure 'Allow network connectivity during connected-standby (plugged in)' is set
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Power\PowerSettings\f15576e8-98b7-4186-b944-eafa664402d9
+      name: ACSettingIndex
+      data: 0
+      type: dword
+# Specifies whether or not the user is prompted for a password when the system resumes from sleep.
+  - name: CIS 18.9.32.6.3 / Wazuh 27243 - Ensure 'Require a password when a computer wakes (on battery)' is set to 'Enable
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Power\PowerSettings\0e796bdb-100d-47d6-a2d5-f7d2daa51f51
+      name: DCSettingIndex
+      data: 1
+      type: dword
+# Specifies whether or not the user is prompted for a password when the system resumes from sleep.
+  - name: CIS 18.9.32.6.4 / Wazuh 27244 - Ensure 'Require a password when a computer wakes (plugged in)' is set to 'Enable
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Power\PowerSettings\0e796bdb-100d-47d6-a2d5-f7d2daa51f51
+      name: ACSettingIndex
+      data: 1
+      type: dword
+# This setting allows you to turn on or turn off Solicited (Ask for) Remote Assistance on this
+# computer.
+  - name: CIS 18.9.34.2 / Wazuh 27246 - Ensure 'Configure Solicited Remote Assistance' is set to 'Disabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services
+      name: fAllowToGetHelp
+      data: 0
+      type: dword
+# This setting controls whether RPC clients authenticate with the Endpoint Mapper Service when the
+# call they are making contains authentication information.
+  - name: CIS 18.9.35.1 / Wazuh 27247 - Ensure 'Enable RPC Endpoint Mapper Client Authentication' is set to 'Enabled' (M
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Rpc
+      name: EnableAuthEpResolution
+      data: 1
+      type: dword
+# This setting controls how the RPC server runtime handles unauthenticated RPC clients connecting to
+# RPC servers.
+  - name: 'CIS 18.9.35.2 / Wazuh 27248 - Ensure ''Restrict Unauthenticated RPC clients'' is set to ''Enabled: Authenticated'''
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Rpc
+      name: RestrictRemoteClients
+      data: 1
+      type: dword
+# This setting configures Microsoft Support Diagnostic Tool (MSDT) interactive communication with the
+# support provider.
+  - name: 'CIS 18.9.46.5.1 / Wazuh 27250 - Ensure ''Microsoft Support Diagnostic Tool: Turn on MSDT interactive communicatio'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\ScriptedDiagnosticsProvider\Policy
+      name: DisableQueryRemoteServer
+      data: 0
+      type: dword
+# This setting specifies whether to enable or disable tracking of responsiveness events.
+  - name: CIS 18.9.46.11.1 / Wazuh 27251 - Ensure 'Enable/Disable PerfTrack' is set to 'Disabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\WDI\{9c5a40da-b965-4fc3-8781-88dd50a6299d}
+      name: ScenarioExecutionEnabled
+      data: 0
+      type: dword
+# This setting turns off the advertising ID, preventing apps from using the ID for experiences across
+# apps.
+  - name: CIS 18.9.48.1 / Wazuh 27252 - Ensure 'Turn off the advertising ID' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\AdvertisingInfo
+      name: DisabledByGroupPolicy
+      data: 1
+      type: dword
+# This setting specifies whether the Windows NTP Client is enabled.
+  - name: CIS 18.9.50.1.1 / Wazuh 27253 - Ensure 'Enable Windows NTP Client' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\W32Time\TimeProviders\NtpClient
+      name: Enabled
+      data: 1
+      type: dword
+# This setting lets you control whether Microsoft accounts are optional for Windows Store apps that
+# require an account to sign in.
+  - name: CIS 18.10.5.1 / Wazuh 27256 - Ensure 'Allow Microsoft accounts to be optional' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System
+      name: MSAOptional
+      data: 1
+      type: dword
+# This setting disallows AutoPlay for MTP devices like cameras or phones.
+  - name: CIS 18.10.7.1 / Wazuh 27257 - Ensure 'Disallow Autoplay for non-volume devices' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\Explorer
+      name: NoAutoplayfornonVolume
+      data: 1
+      type: dword
+# This setting sets the default behavior for Autorun commands.
+  - name: 'CIS 18.10.7.2 / Wazuh 27258 - Ensure ''Set the default behavior for AutoRun'' is set to ''Enabled: Do not execute'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer
+      name: NoAutorun
+      data: 1
+      type: dword
+# Autoplay starts to read from a drive as soon as you insert media in the drive, which causes the
+# setup file for programs or audio media to start immediately.
+  - name: 'CIS 18.10.7.3 / Wazuh 27259 - Ensure ''Turn off Autoplay'' is set to ''Enabled: All drives''.'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer
+      name: NoDriveTypeAutoRun
+      data: 255
+      type: dword
+# This setting determines whether enhanced anti-spoofing is configured for devices which support it.
+  - name: CIS 18.10.8.1.1 / Wazuh 27260 - Ensure 'Configure enhanced anti-spoofing' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Biometrics\FacialFeatures
+      name: EnhancedAntiSpoofing
+      data: 1
+      type: dword
+# This setting controls whether the use of Camera devices on the machine are permitted.
+  - name: CIS 18.10.10.1 / Wazuh 27261 - Ensure 'Allow Use of Camera' is set to 'Disabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Camera
+      name: AllowCamera
+      data: 0
+      type: dword
+# This setting determines whether cloud consumer account state content is allowed in all Windows
+# experiences.
+  - name: CIS 18.10.12.1 / Wazuh 27262 - Ensure 'Turn off cloud consumer account state content' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent
+      name: DisableConsumerAccountStateContent
+      data: 1
+      type: dword
+# This setting turns off cloud optimized content in all Windows experiences.
+  - name: CIS 18.10.12.2 / Wazuh 27263 - Ensure 'Turn off cloud optimized content' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent
+      name: DisableCloudOptimizedContent
+      data: 1
+      type: dword
+# This setting turns off experiences that help consumers make the most of their devices and Microsoft
+# account.
+  - name: CIS 18.10.12.3 / Wazuh 27264 - Ensure 'Turn off Microsoft consumer experiences' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent
+      name: DisableWindowsConsumerFeatures
+      data: 1
+      type: dword
+# This setting controls whether or not a PIN is required for pairing to a wireless display device.
+  - name: 'CIS 18.10.13.1 / Wazuh 27265 - Ensure ''Require pin for pairing'' is set to ''Enabled: First Time'' OR ''Enabled: Al'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\Connect
+      name: RequirePinForPairing
+      data: 1
+      type: dword
+# This setting allows you to configure the display of the password reveal button in password entry
+# user experiences.
+  - name: CIS 18.10.14.1 / Wazuh 27266 - Ensure 'Do not display the password reveal button' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\CredUI
+      name: DisablePasswordReveal
+      data: 1
+      type: dword
+# This setting determines the amount of diagnostic and usage data reported to Microsoft: - A value of
+# (0) Diagnostic data off (not recommended).
+  - name: 'CIS 18.10.15.1 / Wazuh 27268 - Ensure ''Allow Diagnostic Data'' is set to ''Enabled: Diagnostic data off (not reco'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection
+      name: AllowTelemetry
+      data: 0
+      type: dword
+# This setting controls whether the Connected User Experience and Telemetry service can automatically
+# use an authenticated proxy to send data back to Microsoft.
+  - name: CIS 18.10.15.2 / Wazuh 27269 - Ensure 'Configure Authenticated Proxy usage for the Connected User Experience an
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection
+      name: DisableEnterpriseAuthProxy
+      data: 1
+      type: dword
+# This setting controls whether Windows attempts to connect with the OneSettings service to download
+# configuration settings.
+  - name: CIS 18.10.15.3 / Wazuh 27270 - Ensure 'Disable OneSettings Downloads' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection
+      name: DisableOneSettingsDownloads
+      data: 1
+      type: dword
+# This setting allows an organization to prevent its devices from showing feedback questions from
+# Microsoft.
+  - name: CIS 18.10.15.4 / Wazuh 27271 - Ensure 'Do not show feedback notifications' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection
+      name: DoNotShowFeedbackNotifications
+      data: 1
+      type: dword
+# This setting controls whether Windows records attempts to connect with the OneSettings service to
+# the Event Log.
+  - name: CIS 18.10.15.5 / Wazuh 27272 - Ensure 'Enable OneSettings Auditing' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection
+      name: EnableOneSettingsAuditing
+      data: 1
+      type: dword
+# This setting controls whether additional diagnostic logs are collected when more information is
+# needed to troubleshoot a problem on the device.
+  - name: CIS 18.10.15.6 / Wazuh 27273 - Ensure 'Limit Diagnostic Log Collection' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection
+      name: LimitDiagnosticLogCollection
+      data: 1
+      type: dword
+# This setting limits the type of memory dumps that can be collected when more information is needed
+# to troubleshoot a problem.
+  - name: CIS 18.10.15.7 / Wazuh 27274 - Ensure 'Limit Dump Collection' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection
+      name: LimitDumpCollection
+      data: 1
+      type: dword
+# This setting determines whether users can access the Insider build controls in the Advanced Options
+# for Windows Update.
+  - name: CIS 18.10.15.8 / Wazuh 27275 - Ensure 'Toggle user control over Insider builds' is set to 'Disabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\PreviewBuilds
+      name: AllowBuildPreview
+      data: 0
+      type: dword
+# This setting controls whether user have access to the Windows Package Manager.
+  - name: CIS 18.10.17.1 / Wazuh 27276 - Ensure 'Enable App Installer' is set to 'Disabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppInstaller
+      name: EnableAppInstaller
+      data: 0
+      type: dword
+# This setting controls whether users can enable experimental features in the Windows Package Manager.
+  - name: CIS 18.10.17.2 / Wazuh 27277 - Ensure 'Enable App Installer Experimental Features' is set to 'Disabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\PreviewBuilds
+      name: EnableExperimentalFeatures
+      data: 0
+      type: dword
+# This setting controls whether or not users can override the SHA256 security validation in the
+# Windows Package Manager settings.
+  - name: CIS 18.10.17.3 / Wazuh 27278 - Ensure 'Enable App Installer Hash Override' is set to 'Disabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\PreviewBuilds
+      name: EnableHashOverride
+      data: 0
+      type: dword
+# This setting controls whether users can install packages from a website that is using the ms-
+# appinstaller protocol.
+  - name: CIS 18.10.17.4 / Wazuh 27279 - Ensure 'Enable App Installer ms-appinstaller protocol' is set to 'Disabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\PreviewBuilds
+      name: EnableMSAppInstallerProtocol
+      data: 0
+      type: dword
+# This setting specifies the maximum size of the log file in kilobytes.
+  - name: 'CIS 18.10.26.1.2 / Wazuh 27281 - Ensure ''Application: Specify the maximum log file size (KB)'' is set to ''Enabled:'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\EventLog\Application
+      name: MaxSize
+      data: 32768
+      type: dword
+# This setting specifies the maximum size of the log file in kilobytes.
+  - name: 'CIS 18.10.26.2.2 / Wazuh 27283 - Ensure ''Security: Specify the maximum log file size (KB)'' is set to ''Enabled: 19'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\EventLog\Security
+      name: MaxSize
+      data: 196608
+      type: dword
+# This setting specifies the maximum size of the log file in kilobytes.
+  - name: 'CIS 18.10.26.3.2 / Wazuh 27285 - Ensure ''Setup: Specify the maximum log file size (KB)'' is set to ''Enabled: 32,76'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\EventLog\Setup
+      name: MaxSize
+      data: 32768
+      type: dword
+# This setting specifies the maximum size of the log file in kilobytes.
+  - name: 'CIS 18.10.26.4.2 / Wazuh 27287 - Ensure ''System: Specify the maximum log file size (KB)'' is set to ''Enabled: 32,7'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\EventLog\System
+      name: MaxSize
+      data: 32768
+      type: dword
+# This setting allows you to configure the amount of functionality that the shell protocol can have.
+  - name: CIS 18.10.29.4 / Wazuh 27290 - Ensure 'Turn off shell protocol protected mode' is set to 'Disabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer
+      name: PreXPSP2ShellProtocolBehavior
+      data: 0
+      type: dword
+# This setting turns off the location feature for the computer.
+  - name: CIS 18.10.37.1 / Wazuh 27291 - Ensure 'Turn off location' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors
+      name: DisableLocation
+      data: 1
+      type: dword
+# This setting allows backup and restore of cellular text messages to Microsoft's cloud services.
+  - name: CIS 18.10.41.1 / Wazuh 27292 - Ensure 'Allow Message Service Cloud Sync' is set to 'Disabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\Messaging
+      name: AllowMessageSync
+      data: 0
+      type: dword
+# This setting determines whether applications and services on the device can utilize new consumer
+# Microsoft account authentication via the Windows OnlineID and WebAccountManager APIs.
+  - name: CIS 18.10.42.1 / Wazuh 27293 - Ensure 'Block all consumer Microsoft account user authentication' is set to 'Ena
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\MicrosoftAccount
+      name: DisableUserAuth
+      data: 1
+      type: dword
+# This setting controls the state for the Attack Surface Reduction (ASR) rules.
+  - name: CIS 18.10.43.6.1.1 / Wazuh 27296 - Ensure 'Configure Attack Surface Reduction rules' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\Software\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\ASR
+      name: ExploitGuard_ASR_Rules
+      data: 1
+      type: dword
+# This setting sets the Attack Surface Reduction rules.
+  - name: 'CIS 18.10.43.6.1.2 / Wazuh 27297 - Ensure ''Configure Attack Surface Reduction rules: Set the state for each ASR rul'
+    ansible.windows.win_regedit:
+      path: HKLM:\Software\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\ASR\Rules
+      name: 26190899-1602-49E8-8B27-eB1D0A1CE869
+      data: 1
+      type: dword
+# This setting sets the Attack Surface Reduction rules.
+  - name: 'CIS 18.10.43.6.1.2 / Wazuh 27297 - Ensure ''Configure Attack Surface Reduction rules: Set the state for each ASR rul'
+    ansible.windows.win_regedit:
+      path: HKLM:\Software\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\ASR\Rules
+      name: 3B576869-A4EC-4529-8536-B80A7769E899
+      data: 1
+      type: dword
+# This setting sets the Attack Surface Reduction rules.
+  - name: 'CIS 18.10.43.6.1.2 / Wazuh 27297 - Ensure ''Configure Attack Surface Reduction rules: Set the state for each ASR rul'
+    ansible.windows.win_regedit:
+      path: HKLM:\Software\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\ASR\Rules
+      name: 5BEB7EFE-FD9A-4556-801D-275E5FFC04CC
+      data: 1
+      type: dword
+# This setting sets the Attack Surface Reduction rules.
+  - name: 'CIS 18.10.43.6.1.2 / Wazuh 27297 - Ensure ''Configure Attack Surface Reduction rules: Set the state for each ASR rul'
+    ansible.windows.win_regedit:
+      path: HKLM:\Software\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\ASR\Rules
+      name: 75668C1F-73B5-4CF0-BB93-3ECF5CB7CC84
+      data: 1
+      type: dword
+# This setting sets the Attack Surface Reduction rules.
+  - name: 'CIS 18.10.43.6.1.2 / Wazuh 27297 - Ensure ''Configure Attack Surface Reduction rules: Set the state for each ASR rul'
+    ansible.windows.win_regedit:
+      path: HKLM:\Software\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\ASR\Rules
+      name: 7674BA52-37EB-4A4F-A9A1-F0F9A1619A2C
+      data: 1
+      type: dword
+# This setting sets the Attack Surface Reduction rules.
+  - name: 'CIS 18.10.43.6.1.2 / Wazuh 27297 - Ensure ''Configure Attack Surface Reduction rules: Set the state for each ASR rul'
+    ansible.windows.win_regedit:
+      path: HKLM:\Software\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\ASR\Rules
+      name: 92E97FA1-2EDF-4476-BDD6-9DD0B4DDDC7B
+      data: 1
+      type: dword
+# This setting sets the Attack Surface Reduction rules.
+  - name: 'CIS 18.10.43.6.1.2 / Wazuh 27297 - Ensure ''Configure Attack Surface Reduction rules: Set the state for each ASR rul'
+    ansible.windows.win_regedit:
+      path: HKLM:\Software\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\ASR\Rules
+      name: 9E6C4E1F-7D60-472F-bA1A-A39EF669E4B2
+      data: 1
+      type: dword
+# This setting sets the Attack Surface Reduction rules.
+  - name: 'CIS 18.10.43.6.1.2 / Wazuh 27297 - Ensure ''Configure Attack Surface Reduction rules: Set the state for each ASR rul'
+    ansible.windows.win_regedit:
+      path: HKLM:\Software\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\ASR\Rules
+      name: B2B3F03D-6A65-4F7B-A9C7-1C7EF74A9BA4
+      data: 1
+      type: dword
+# This setting sets the Attack Surface Reduction rules.
+  - name: 'CIS 18.10.43.6.1.2 / Wazuh 27297 - Ensure ''Configure Attack Surface Reduction rules: Set the state for each ASR rul'
+    ansible.windows.win_regedit:
+      path: HKLM:\Software\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\ASR\Rules
+      name: BE9BA2D9-53EA-4CDC-84E5-9B1EEEE46550
+      data: 1
+      type: dword
+# This setting sets the Attack Surface Reduction rules.
+  - name: 'CIS 18.10.43.6.1.2 / Wazuh 27297 - Ensure ''Configure Attack Surface Reduction rules: Set the state for each ASR rul'
+    ansible.windows.win_regedit:
+      path: HKLM:\Software\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\ASR\Rules
+      name: D3E037E1-3EB8-44C8-A917-57927947596D
+      data: 1
+      type: dword
+# This setting sets the Attack Surface Reduction rules.
+  - name: 'CIS 18.10.43.6.1.2 / Wazuh 27297 - Ensure ''Configure Attack Surface Reduction rules: Set the state for each ASR rul'
+    ansible.windows.win_regedit:
+      path: HKLM:\Software\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\ASR\Rules
+      name: D4F940AB-401B-4EFC-AADC-AD5F3C50688A
+      data: 1
+      type: dword
+# This setting controls Microsoft Defender Exploit Guard network protection.
+  - name: CIS 18.10.43.6.3.1 / Wazuh 27298 - Ensure 'Prevent users and apps from accessing dangerous websites' is set to 'Ena
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\Network Protection
+      name: EnableNetworkProtection
+      data: 1
+      type: dword
+# This setting determines whether hash values are computed for files scanned by Microsoft Defender.
+  - name: CIS 18.10.43.7.1 / Wazuh 27299 - Ensure 'Enable file hash computation feature' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\MpEngine
+      name: EnableFileHashComputation
+      data: 1
+      type: dword
+# This setting allows you to configure whether or not Watson events are sent.
+  - name: CIS 18.10.43.12.1 / Wazuh 27304 - Ensure 'Configure Watson events' is set to 'Disabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Reporting
+      name: DisableGenericRePorts
+      data: 1
+      type: dword
+# This setting allows you to manage whether or not to scan for malicious software and unwanted
+# software in the contents of removable drives, such as USB flash drives, when running a full scan.
+  - name: CIS 18.10.43.13.1 / Wazuh 27305 - Ensure 'Scan removable drives' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Scan
+      name: DisableRemovableDriveScanning
+      data: 0
+      type: dword
+# This setting allows you to configure e-mail scanning.
+  - name: CIS 18.10.43.13.2 / Wazuh 27306 - Ensure 'Turn on e-mail scanning' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Scan
+      name: DisableEmailScanning
+      data: 0
+      type: dword
+# This setting controls detection and action for Potentially Unwanted Applications (PUA), which are
+# sneaky unwanted application bundlers or their bundled applications, that can deliver adware or
+# malware.
+  - name: CIS 18.10.43.16 / Wazuh 27307 - Ensure 'Configure detection for potentially unwanted applications' is set to 'En
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender
+      name: PUAProtection
+      data: 1
+      type: dword
+# This setting lets you prevent apps and features from working with files on OneDrive using the Next
+# Generation Sync Client.
+  - name: CIS 18.10.51.1 / Wazuh 27309 - Ensure 'Prevent the usage of OneDrive for file storage' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\OneDrive
+      name: DisableFileSyncNGSC
+      data: 1
+      type: dword
+# This setting controls whether users can push Apps to the device from the Microsoft Store App running
+# on other devices or the web.
+  - name: CIS 18.10.56.1 / Wazuh 27310 - Ensure 'Turn off Push To Install service' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\PushToInstall
+      name: DisablePushToInstall
+      data: 1
+      type: dword
+# This setting helps prevent Remote Desktop clients from saving passwords on a computer.
+  - name: CIS 18.10.57.2.2 / Wazuh 27311 - Ensure 'Do not allow passwords to be saved' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services
+      name: DisablePasswordSaving
+      data: 1
+      type: dword
+# This setting allows you to restrict users to a single Remote Desktop Services session.
+  - name: CIS 18.10.57.3.2.1 / Wazuh 27312 - Ensure 'Restrict Remote Desktop Services users to a single Remote Desktop Servic
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services
+      name: fSingleSessionPerUser
+      data: 1
+      type: dword
+# This setting determines whether User Interface (UI) Automation client applications running on the
+# local computer can access UI elements on the server.
+  - name: CIS 18.10.57.3.3.1 / Wazuh 27313 - Ensure 'Allow UI Automation redirection' is set to 'Disabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services
+      name: EnableUiaRedirection
+      data: 0
+      type: dword
+# This setting specifies whether to prevent the redirection of data to client COM ports from the
+# remote computer in a Remote Desktop Services session.
+  - name: CIS 18.10.57.3.3.2 / Wazuh 27314 - Ensure 'Do not allow COM port redirection' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services
+      name: fDisableCcm
+      data: 1
+      type: dword
+# This setting prevents users from sharing the local drives on their client computers to Remote
+# Desktop Servers that they access.
+  - name: CIS 18.10.57.3.3.3 / Wazuh 27315 - Ensure 'Do not allow drive redirection' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services
+      name: fDisableCdm
+      data: 1
+      type: dword
+# This setting controls the redirection of location data to the remote computer in a Remote Desktop
+# Services session.
+  - name: CIS 18.10.57.3.3.4 / Wazuh 27316 - Ensure 'Do not allow location redirection' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services
+      name: fDisableLocationRedir
+      data: 1
+      type: dword
+# This setting specifies whether to prevent the redirection of data to client LPT ports during a
+# Remote Desktop Services session.
+  - name: CIS 18.10.57.3.3.5 / Wazuh 27317 - Ensure 'Do not allow LPT port redirection' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services
+      name: fDisableLPT
+      data: 1
+      type: dword
+# This setting allows you to control the redirection of supported Plug and Play devices, such as
+# Windows Portable Devices, to the remote computer in a Remote Desktop Services session.
+  - name: CIS 18.10.57.3.3.6 / Wazuh 27318 - Ensure 'Do not allow supported Plug and Play device redirection' is set to 'Enab
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services
+      name: fDisablePNPRedir
+      data: 1
+      type: dword
+# This setting controls the redirection of web authentication (WebAuthn) requests from a Remote
+# Desktop session to the local device.
+  - name: CIS 18.10.57.3.3.7 / Wazuh 27319 - Ensure 'Do not allow WebAuthn redirection' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services
+      name: fDisableWebAuthn
+      data: 1
+      type: dword
+# This setting specifies whether Remote Desktop Services always prompts the client computer for a
+# password upon connection.
+  - name: CIS 18.10.57.3.9.1 / Wazuh 27320 - Ensure 'Always prompt for password upon connection' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services
+      name: fPromptForPassword
+      data: 1
+      type: dword
+# This setting allows you to specify whether Remote Desktop Services requires secure Remote Procedure
+# Call (RPC) communication with all clients or allows unsecured communication.
+  - name: CIS 18.10.57.3.9.2 / Wazuh 27321 - Ensure 'Require secure RPC communication' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services
+      name: fEncryptRPCTraffic
+      data: 1
+      type: dword
+# This setting specifies whether to require the use of a specific security layer to secure
+# communications between clients and RD Session Host servers during Remote Desktop Protocol (RDP)
+# connections.
+  - name: 'CIS 18.10.57.3.9.3 / Wazuh 27322 - Ensure ''Require use of specific security layer for remote (RDP) connections'' is '
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services
+      name: SecurityLayer
+      data: 2
+      type: dword
+# This setting allows you to specify whether to require user authentication for remote connections to
+# the RD Session Host server by using Network Level Authentication.
+  - name: CIS 18.10.57.3.9.4 / Wazuh 27323 - Ensure 'Require user authentication for remote connections by using Network Leve
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services
+      name: UserAuthentication
+      data: 1
+      type: dword
+# This setting specifies whether to require the use of a specific encryption level to secure
+# communications between client computers and RD Session Host servers during Remote Desktop Protocol
+# (RDP) connections.
+  - name: 'CIS 18.10.57.3.9.5 / Wazuh 27324 - Ensure ''Set client connection encryption level'' is set to ''Enabled: High Level''.'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services
+      name: MinEncryptionLevel
+      data: 3
+      type: dword
+# This setting allows you to specify the maximum amount of time that an active Remote Desktop Services
+# session can be idle (without user input) before it is automatically disconnected.
+  - name: 'CIS 18.10.57.3.10.1 / Wazuh 27325 - Ensure ''Set time limit for active but idle Remote Desktop Services sessions'' is '
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services
+      name: MaxIdleTime
+      data: 0
+      type: dword
+# This setting allows you to specify the maximum amount of time that an active Remote Desktop Services
+# session can be idle (without user input) before it is automatically disconnected.
+  - name: 'CIS 18.10.57.3.10.1 / Wazuh 27325 - Ensure ''Set time limit for active but idle Remote Desktop Services sessions'' is '
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services
+      name: MaxIdleTime
+      data: 900000
+      type: dword
+# This setting allows you to configure a time limit for disconnected Remote Desktop Services sessions.
+  - name: 'CIS 18.10.57.3.10.2 / Wazuh 27326 - Ensure ''Set time limit for disconnected sessions'' is set to ''Enabled: 1 minute''.'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services
+      name: MaxDisconnectionTime
+      data: 60000
+      type: dword
+# This setting specifies whether Remote Desktop Services retains a user's per-session temporary
+# folders at logoff.
+  - name: CIS 18.10.57.3.11.1 / Wazuh 27327 - Ensure 'Do not delete temp folders upon exit' is set to 'Disabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services
+      name: DeleteTempDirsOnExit
+      data: 1
+      type: dword
+# By default, Remote Desktop Services creates a separate temporary folder on the RD Session Host
+# server for each active session that a user maintains on the RD Session Host server.
+  - name: CIS 18.10.57.3.11.2 / Wazuh 27328 - Ensure 'Do not use temporary folders per session' is set to 'Disabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services
+      name: PerSessionTempDir
+      data: 1
+      type: dword
+# This setting prevents the user from having enclosures (file attachments) downloaded from an RSS feed
+# to the user's computer.
+  - name: CIS 18.10.58.1 / Wazuh 27329 - Ensure 'Prevent downloading of enclosures' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Internet Explorer\Feeds
+      name: DisableEnclosureDownload
+      data: 1
+      type: dword
+# This setting allows search and Cortana to search cloud sources like OneDrive and SharePoint.
+  - name: 'CIS 18.10.59.2 / Wazuh 27330 - Ensure ''Allow Cloud Search'' is set to ''Enabled: Disable Cloud Search''.'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search
+      name: AllowCloudSearch
+      data: 0
+      type: dword
+# This setting controls search highlights in the start menu search box and in search home.
+  - name: CIS 18.10.59.4 / Wazuh 27332 - Ensure 'Allow search highlights' is set to 'Disabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search
+      name: EnableDynamicContentInWSB
+      data: 0
+      type: dword
+# The Key Management Service (KMS) is a Microsoft license activation method that entails setting up a
+# local server to store the software licenses.
+  - name: CIS 18.10.63.1 / Wazuh 27333 - Ensure 'Turn off KMS Client Online AVS Validation' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\CurrentVersion\Software Protection Platform
+      name: NoGenTicket
+      data: 1
+      type: dword
+# This setting allows you to manage the behavior of Windows SmartScreen.
+  - name: 'CIS 18.10.76.2.1 / Wazuh 27334 - Ensure ''Configure Windows Defender SmartScreen'' is set to ''Enabled: Warn and pre'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\System
+      name: EnableSmartScreen
+      data: 1
+      type: dword
+# This setting allows you to manage the behavior of Windows SmartScreen.
+  - name: 'CIS 18.10.76.2.1 / Wazuh 27334 - Ensure ''Configure Windows Defender SmartScreen'' is set to ''Enabled: Warn and pre'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\System
+      name: ShellSmartScreenLevel
+      data: Block
+      type: string
+# This setting determines whether suggested apps in Windows Ink Workspace are allowed.
+  - name: CIS 18.10.80.1 / Wazuh 27335 - Ensure 'Allow suggested apps in Windows Ink Workspace' is set to 'Disabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\WindowsInkWorkspace
+      name: AllowSuggestedAppsInWindowsInkWorkspace
+      data: 0
+      type: dword
+# This setting determines whether Windows Ink items are allowed above the lock screen.
+  - name: 'CIS 18.10.80.2 / Wazuh 27336 - Ensure ''Allow Windows Ink Workspace'' is set to ''Enabled: On, but disallow access'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\WindowsInkWorkspace
+      name: AllowWindowsInkWorkspace
+      data: 0
+      type: dword
+# This setting controls whether winlogon sends Multiple Provider Router (MPR) notifications.
+  - name: CIS 18.10.82.1 / Wazuh 27340 - Ensure 'Enable MPR notifications for the system' is set to 'Disabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System
+      name: EnableMPR
+      data: 0
+      type: dword
+# This setting enables logging of all PowerShell script input to the Applications and Services
+# Logs\Microsoft\Windows\PowerShell\Operational Event Log channel.
+  - name: CIS 18.10.87.1 / Wazuh 27342 - Ensure 'Turn on PowerShell Script Block Logging' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging
+      name: EnableScriptBlockLogging
+      data: 1
+      type: dword
+# This Policy setting lets you capture the input and output of Windows PowerShell commands into text-
+# based transcripts.
+  - name: CIS 18.10.87.2 / Wazuh 27343 - Ensure 'Turn on PowerShell Transcription' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\Transcription
+      name: EnableTranscripting
+      data: 1
+      type: dword
+# This setting allows you to manage whether the Windows Remote Management (WinRM) client will not use
+# Digest authentication.
+  - name: CIS 18.10.89.1.3 / Wazuh 27346 - Ensure 'Disallow Digest authentication' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\WinRM\Client
+      name: AllowDigest
+      data: 0
+      type: dword
+# This setting allows you to manage whether the Windows Remote Management (WinRM) service will allow
+# RunAs credentials to be stored for any plug-ins.
+  - name: CIS 18.10.89.2.4 / Wazuh 27350 - Ensure 'Disallow WinRM from storing RunAs credentials' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\WinRM\Service
+      name: DisableRunAs
+      data: 1
+      type: dword
+# This setting prevent users from making changes to the Exploit protection settings area in the
+# Windows Security settings.
+  - name: CIS 18.10.92.2.1 / Wazuh 27352 - Ensure 'Prevent users from modifying settings' is set to 'Enabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender Security Center\App and Browser protection
+      name: DisallowExploitProtectionOverride
+      data: 1
+      type: dword
+# This setting specifies when computers in your environment will receive security updates from Windows
+# Update or WSUS.
+  - name: 'CIS 18.10.93.2.2 / Wazuh 27355 - Ensure ''Configure Automatic Updates: Scheduled install day'' is set to ''0 - Every'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU
+      name: ScheduledInstallDay
+      data: 0
+      type: dword
+# This setting manage which updates that are receive prior to the update being released.
+  - name: CIS 18.10.93.4.1 / Wazuh 27356 - Ensure 'Manage preview builds' is set to 'Disabled'.
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate
+      name: ManagePreviewBuildsPolicyValue
+      data: 1
+      type: dword
+# This setting determines when Preview Build or Feature Updates are received.
+  - name: CIS 18.10.93.4.2 / Wazuh 27357 - Ensure 'Select when Preview Builds and Feature Updates are received' is set to '
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate
+      name: DeferFeatureUpdates
+      data: 1
+      type: dword
+# This setting determines when Preview Build or Feature Updates are received.
+  - name: CIS 18.10.93.4.2 / Wazuh 27357 - Ensure 'Select when Preview Builds and Feature Updates are received' is set to '
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate
+      name: DeferFeatureUpdatesPeriodInDays
+      data: 180
+      type: dword
+# This settings controls when Quality Updates are received.
+  - name: 'CIS 18.10.93.4.3 / Wazuh 27358 - Ensure ''Select when Quality Updates are received'' is set to ''Enabled: 0 days''.'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate
+      name: DeferQualityUpdates
+      data: 1
+      type: dword
+# This settings controls when Quality Updates are received.
+  - name: 'CIS 18.10.93.4.3 / Wazuh 27358 - Ensure ''Select when Quality Updates are received'' is set to ''Enabled: 0 days''.'
+    ansible.windows.win_regedit:
+      path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate
+      name: DeferQualityUpdatesPeriodInDays
+      data: 0
+      type: dword
+  # --- Apply and verify ---
+# Forces an immediate Group Policy refresh so the policy registry keys set above take effect without
+# waiting for the background refresh.
+  - name: Refresh Group Policy so the policy registry keys take effect
+    ansible.windows.win_command: gpupdate /force
+    changed_when: false
+# Lists the changes that only take effect after a reboot (IPv6 disable, LSASS protected process, audit
+# subcategory switch).
+  - name: Reboot note
+    ansible.builtin.debug:
+      msg:
+      - 'Hardening applied. Reboot win_server so the following take effect:'
+      - '- IPv6 disabled (CIS 18.6.19.2.1, DisabledComponents=255)'
+      - '- LSASS protected process (CIS 18.9.25.2, RunAsPPL=1)'
+      - '- Audit subcategory policy (CIS 2.3.2.1 / 17.x)'
+      - 'Then check the new score in Wazuh: Agents > WinServer > Configuration Assessment.'
