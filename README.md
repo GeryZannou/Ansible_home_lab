@@ -1,7 +1,7 @@
 # ANSIBLE HOMELAB
 
 
-This homelab is  managed with Ansible. Segmented multi-OS VirtualBox lab: Ubuntu, Fedora, Kali, and Windows Server behind pfSense, with Docker monitoring 
+This lab is managed with Ansible. Segmented multi-OS VirtualBox lab: Ubuntu, Fedora, Kali, and Windows Server behind pfSense, with Docker monitoring 
 (Prometheus / Grafana / Portainer) and a Wazuh SIEM deployment on top. ubserver also runs Floci, a local AWS emulator, with an S3 bucket feeding logs back into Wazuh.
 
 
@@ -9,7 +9,7 @@ This homelab is  managed with Ansible. Segmented multi-OS VirtualBox lab: Ubuntu
 ## What this lab is
 
 
-I built this to learn Ansible by doing real sysadmin work on my own network instead of reading about it. The lab is a full environment: multiple OSes, a 
+I built this lab to practice automation using Ansible. The lab is a full environment: multiple OSes, a 
 firewall, a monitoring stack, a SIEM, users, updates, hardening, and logs, all managed from one control node with Ansible. It now also emulates a small AWS cloud on ubserver with Floci, so I can practice cloud security (Terraform, Checkov, S3, CloudTrail) against the same SIEM.
 
 
