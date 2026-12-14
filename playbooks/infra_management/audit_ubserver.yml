@@ -1,0 +1,743 @@
+---
+# On-demand audit for ubserver.
+#
+#
+# Suggested location in the Ansible_home_lab repo:
+#   playbooks/infra_management/audit_ubserver.yml
+#
+# Run from the control node, from the repo root:
+#   ansible-playbook -i hosts/hosts_vm.ini playbooks/infra_management/audit_ubserver.yml --ask-vault-pass
+#
+# The playbook changes nothing on ubserver. It checks:
+#   - SSH reachability, OS, uptime, CPU, memory, disk, inodes, network
+#   - every systemd service: running, failed, enabled-but-not-running
+#   - required and expected services by name
+#   - Docker daemon, every container, unhealthy/restarting/dead/exited
+#   - required and expected containers by name
+#   - listening TCP ports, UFW, NTP, journal errors, pending updates
+#   - Floci HTTP health and the Wazuh agent list
+# It saves a full report under
+# playbooks/security_management/security_audits/ on the control node, prints a
+# PASS/WARN/FAIL summary, and fails the play only when a FAIL check hits.
+#
+# Modules used, all verified against the Ansible documentation:
+#   ansible.builtin.wait_for, ansible.builtin.service_facts,
+#   ansible.builtin.command, ansible.builtin.set_fact,
+#   ansible.builtin.uri, ansible.builtin.file, ansible.builtin.copy,
+#   ansible.builtin.debug, ansible.builtin.fail
+
+# Play 1 runs on the control node only. Its job is to fail fast with a clear
+# message if the VM is off, instead of a long SSH timeout in play 2.
+- name: Check that ubserver is switched on and SSH answers
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ubserver_host: 192.168.56.5
+  tasks:
+    - name: Wait briefly for SSH on ubserver
+      ansible.builtin.wait_for:
+        host: "{{ ubserver_host }}"
+        port: 22
+        state: started
+        connect_timeout: 3
+        timeout: 15
+        msg: >-
+          ubserver did not answer on {{ ubserver_host }}:22 within
+          15 seconds. Start the ubserver VM in VirtualBox, wait for it
+          to boot, then run this playbook again.
+
+# Play 2 is the audit itself. become is needed for UFW status, process
+# names in the listening-port list, journal errors and Docker.
+- name: Audit ubserver services, containers and system health
+  hosts: ubuntu_server
+  become: true
+  gather_facts: true
+  vars:
+    ubserver_host: 192.168.56.5
+
+    # Services that must be running. Missing or stopped = FAIL.
+    required_services:
+      - ssh.service
+      - docker.service
+      - wazuh-manager.service
+
+    # Services expected in this lab. Installed but stopped = FAIL.
+    # Not installed at all = WARN, so a wrong name here is visible
+    # without creating a false failure.
+    expected_services:
+      - wazuh-indexer.service
+      - wazuh-dashboard.service
+      - filebeat.service
+      - prometheus-node-exporter.service
+
+    # Containers that must be running and not unhealthy.
+    required_containers:
+      - floci
+
+    # Containers expected in this lab. Present but stopped = FAIL.
+    # Missing entirely = WARN.
+    expected_containers:
+      - floci-aws-ui
+      - lab-web-test
+      - prometheus
+      - grafana
+      - portainer
+
+    # TCP ports that must be listening. Closed = FAIL.
+    required_ports:
+      - 22
+      - 1514
+      - 4566
+      - 55000
+
+    # TCP ports expected to be listening. Closed = WARN.
+    expected_ports:
+      - 443
+      - 9200
+
+    disk_warn_percent: 80
+    disk_fail_percent: 90
+    memory_warn_available_percent: 15
+    memory_fail_available_percent: 5
+
+    report_dir: "{{ playbook_dir }}/../security_management/security_audits"
+    report_file: >-
+      {{ report_dir }}/ubserver-audit-{{ ansible_date_time.iso8601_basic_short }}.txt
+
+  tasks:
+    # Two empty lists. Every failed check appends one line to
+    # audit_failures, every warning appends one line to audit_warnings.
+    # Nothing stops at the first problem: you get the whole picture.
+    - name: Initialise the audit result lists
+      ansible.builtin.set_fact:
+        audit_failures: []
+        audit_warnings: []
+
+    # service_facts asks systemd about every service and stores the
+    # result in ansible_facts.services, keyed by service name, with
+    # state (running/stopped/failed) and status (enabled/disabled/...).
+    - name: Collect the state of every systemd service
+      ansible.builtin.service_facts:
+
+    # Split all services into three lists for the report. Note:
+    # "enabled but not running" is not automatically a problem.
+    # One-shot services (for example apt-daily) are enabled, run,
+    # finish, and correctly show as stopped.
+    # The 'defined' filters matter: some service_facts entries do not
+    # include a status field at all, and reading it anyway fails the
+    # task with "object of type 'dict' has no attribute 'status'".
+    - name: Classify all services
+      ansible.builtin.set_fact:
+        running_services: >-
+          {{ ansible_facts.services.values()
+             | selectattr('state', 'defined')
+             | selectattr('state', 'equalto', 'running')
+             | selectattr('name', 'defined')
+             | map(attribute='name') | list | sort }}
+        failed_services: >-
+          {{ ansible_facts.services.values()
+             | selectattr('state', 'defined')
+             | selectattr('state', 'equalto', 'failed')
+             | selectattr('name', 'defined')
+             | map(attribute='name') | list | sort }}
+        enabled_not_running_services: >-
+          {{ ansible_facts.services.values()
+             | selectattr('status', 'defined')
+             | selectattr('status', 'equalto', 'enabled')
+             | selectattr('state', 'defined')
+             | rejectattr('state', 'equalto', 'running')
+             | selectattr('name', 'defined')
+             | map(attribute='name') | list | sort }}
+
+    - name: Record failed services
+      ansible.builtin.set_fact:
+        audit_failures: >-
+          {{ audit_failures + ['failed systemd services: '
+             + (failed_services | join(', '))] }}
+      when: failed_services | length > 0
+
+    # Cross-check with systemd itself. service_facts can report a
+    # unit that exhausted its restart limit as merely stopped, so a
+    # genuinely failed unit (prometheus-node-exporter on 2026-12-14)
+    # can be missing from failed_services above. systemctl --failed
+    # is the authority.
+    - name: Collect failed units directly from systemd
+      ansible.builtin.command: >-
+        systemctl --failed --no-legend --plain --no-pager
+      register: systemd_failed_units_raw
+      changed_when: false
+      failed_when: false
+
+    - name: Record failed units service_facts missed
+      ansible.builtin.set_fact:
+        audit_failures: >-
+          {{ audit_failures + ['failed systemd units (systemctl --failed): '
+             + ((systemd_failed_units_raw.stdout_lines
+                 | map('split') | map('first') | list)
+                | difference(failed_services) | join(', '))] }}
+      when: >-
+        (systemd_failed_units_raw.stdout_lines
+         | map('split') | map('first') | list)
+        | difference(failed_services) | length > 0
+
+    # Required services: anything except state=running is a failure,
+    # including "not installed" (the get() default covers that).
+    - name: Check required services
+      ansible.builtin.set_fact:
+        audit_failures: >-
+          {{ audit_failures + ['required service ' + item + ' is '
+             + (ansible_facts.services.get(item, {}).get('state', 'not installed'))] }}
+      loop: "{{ required_services }}"
+      when: ansible_facts.services.get(item, {}).get('state', 'missing') != 'running'
+
+    - name: Check expected services that are installed but not running
+      ansible.builtin.set_fact:
+        audit_failures: >-
+          {{ audit_failures + ['expected service ' + item + ' is '
+             + ansible_facts.services[item].get('state', 'unknown')] }}
+      loop: "{{ expected_services }}"
+      when:
+        - item in ansible_facts.services
+        - ansible_facts.services[item].get('state', 'unknown') != 'running'
+
+    - name: Warn about expected services that are not installed
+      ansible.builtin.set_fact:
+        audit_warnings: >-
+          {{ audit_warnings + ['expected service ' + item
+             + ' is not installed - check the name in expected_services'] }}
+      loop: "{{ expected_services }}"
+      when: item not in ansible_facts.services
+
+    # ---- Docker -----------------------------------------------------
+    # docker info proves the daemon answers and summarises counts.
+    # The {% raw %} block stops Ansible from treating Docker's own
+    # {{ }} template syntax as Ansible variables.
+    - name: Check the Docker daemon
+      ansible.builtin.command: >-
+        docker info --format {% raw %}'server={{.ServerVersion}}
+        containers={{.Containers}} running={{.ContainersRunning}}
+        paused={{.ContainersPaused}} stopped={{.ContainersStopped}}
+        images={{.Images}}'{% endraw %}
+      register: docker_info
+      changed_when: false
+      failed_when: false
+
+    - name: Record a Docker daemon failure
+      ansible.builtin.set_fact:
+        audit_failures: >-
+          {{ audit_failures + ['docker daemon does not answer: '
+             + (docker_info.stderr | default('no error output'))] }}
+      when: docker_info.rc != 0
+
+    # Every container, running or not, for the report.
+    - name: List every Docker container
+      ansible.builtin.command: docker ps -a
+      register: docker_all_containers
+      changed_when: false
+      failed_when: false
+      when: docker_info.rc == 0
+
+    - name: List unhealthy containers
+      ansible.builtin.command: >-
+        docker ps --filter health=unhealthy
+        --format {% raw %}'{{.Names}}'{% endraw %}
+      register: docker_unhealthy
+      changed_when: false
+      failed_when: false
+      when: docker_info.rc == 0
+
+    - name: List restarting containers
+      ansible.builtin.command: >-
+        docker ps -a --filter status=restarting
+        --format {% raw %}'{{.Names}}'{% endraw %}
+      register: docker_restarting
+      changed_when: false
+      failed_when: false
+      when: docker_info.rc == 0
+
+    - name: List dead containers
+      ansible.builtin.command: >-
+        docker ps -a --filter status=dead
+        --format {% raw %}'{{.Names}}'{% endraw %}
+      register: docker_dead
+      changed_when: false
+      failed_when: false
+      when: docker_info.rc == 0
+
+    - name: List exited containers
+      ansible.builtin.command: >-
+        docker ps -a --filter status=exited
+        --format {% raw %}'{{.Names}}'{% endraw %}
+      register: docker_exited
+      changed_when: false
+      failed_when: false
+      when: docker_info.rc == 0
+
+    - name: Record unhealthy, restarting and dead containers
+      ansible.builtin.set_fact:
+        audit_failures: >-
+          {{ audit_failures
+             + (['unhealthy containers: '
+                 + (docker_unhealthy.stdout_lines | join(', '))]
+                if docker_unhealthy.stdout_lines | default([]) | length > 0 else [])
+             + (['restarting containers: '
+                 + (docker_restarting.stdout_lines | join(', '))]
+                if docker_restarting.stdout_lines | default([]) | length > 0 else [])
+             + (['dead containers: '
+                 + (docker_dead.stdout_lines | join(', '))]
+                if docker_dead.stdout_lines | default([]) | length > 0 else []) }}
+      when: docker_info.rc == 0
+
+    # Exited containers are a warning, not a failure: a finished
+    # one-off container is normal, but you should see the list and
+    # decide whether each one was meant to stop.
+    - name: Warn about exited containers
+      ansible.builtin.set_fact:
+        audit_warnings: >-
+          {{ audit_warnings + ['exited containers (check each was meant '
+             + 'to stop): ' + (docker_exited.stdout_lines | join(', '))] }}
+      when:
+        - docker_info.rc == 0
+        - docker_exited.stdout_lines | default([]) | length > 0
+
+    # Inspect each named container: state, health, restart count.
+    # Output example: "running healthy 0" or "exited none 3".
+    - name: Inspect required containers
+      ansible.builtin.command: >-
+        docker inspect --format {% raw %}'{{.State.Status}}
+        {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}
+        {{.RestartCount}}'{% endraw %} {{ item }}
+      loop: "{{ required_containers }}"
+      register: required_container_results
+      changed_when: false
+      failed_when: false
+      when: docker_info.rc == 0
+
+    - name: Check required containers
+      ansible.builtin.set_fact:
+        audit_failures: >-
+          {{ audit_failures + ['required container ' + item.item
+             + ' is not running healthy (inspect result = '
+             + (item.stdout | default('not found')) + ')'] }}
+      loop: "{{ required_container_results.results | default([]) }}"
+      when: >-
+        item.rc != 0
+        or (item.stdout.split() | first | default('missing')) != 'running'
+        or 'unhealthy' in item.stdout
+
+    - name: Inspect expected containers
+      ansible.builtin.command: >-
+        docker inspect --format {% raw %}'{{.State.Status}}
+        {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}
+        {{.RestartCount}}'{% endraw %} {{ item }}
+      loop: "{{ expected_containers }}"
+      register: expected_container_results
+      changed_when: false
+      failed_when: false
+      when: docker_info.rc == 0
+
+    - name: Check expected containers that exist but are not running healthy
+      ansible.builtin.set_fact:
+        audit_failures: >-
+          {{ audit_failures + ['expected container ' + item.item
+             + ' exists but is not running healthy (inspect result = '
+             + item.stdout + ')'] }}
+      loop: "{{ expected_container_results.results | default([]) }}"
+      when: >-
+        item.rc == 0
+        and ((item.stdout.split() | first | default('missing')) != 'running'
+             or 'unhealthy' in item.stdout)
+
+    - name: Warn about expected containers that do not exist
+      ansible.builtin.set_fact:
+        audit_warnings: >-
+          {{ audit_warnings + ['expected container ' + item.item
+             + ' does not exist - check the name in expected_containers'] }}
+      loop: "{{ expected_container_results.results | default([]) }}"
+      when: item.rc != 0
+
+    # Docker disk usage, volumes and networks go into the report so
+    # "everything" really means everything Docker is holding.
+    - name: Collect Docker disk usage
+      ansible.builtin.command: docker system df
+      register: docker_system_df
+      changed_when: false
+      failed_when: false
+      when: docker_info.rc == 0
+
+    - name: List Docker volumes
+      ansible.builtin.command: docker volume ls
+      register: docker_volumes
+      changed_when: false
+      failed_when: false
+      when: docker_info.rc == 0
+
+    - name: List Docker networks
+      ansible.builtin.command: docker network ls
+      register: docker_networks
+      changed_when: false
+      failed_when: false
+      when: docker_info.rc == 0
+
+    # ---- Network, firewall, ports -----------------------------------
+    # -l listening, -t TCP, -n numeric, -p process name, -H no header.
+    - name: Collect listening TCP ports
+      ansible.builtin.command: ss -H -ltnp
+      register: listening_ports
+      changed_when: false
+      failed_when: false
+
+    - name: Check required ports
+      ansible.builtin.set_fact:
+        audit_failures: >-
+          {{ audit_failures + ['required TCP port ' + (item | string)
+             + ' is not listening'] }}
+      loop: "{{ required_ports }}"
+      when: listening_ports.stdout is not search(':' + (item | string) + '\\s')
+
+    - name: Check expected ports
+      ansible.builtin.set_fact:
+        audit_warnings: >-
+          {{ audit_warnings + ['expected TCP port ' + (item | string)
+             + ' is not listening'] }}
+      loop: "{{ expected_ports }}"
+      when: listening_ports.stdout is not search(':' + (item | string) + '\\s')
+
+    - name: Collect IP addresses
+      ansible.builtin.command: ip -brief address
+      register: ip_addresses
+      changed_when: false
+      failed_when: false
+
+    - name: Collect routes
+      ansible.builtin.command: ip route
+      register: ip_routes
+      changed_when: false
+      failed_when: false
+
+    - name: Check UFW
+      ansible.builtin.command: ufw status verbose
+      register: ufw_status
+      changed_when: false
+      failed_when: false
+
+    - name: Record a UFW failure
+      ansible.builtin.set_fact:
+        audit_failures: "{{ audit_failures + ['ufw is not active'] }}"
+      when: "ufw_status.stdout is not search('(?m)^Status: active')"
+
+    # Floci must answer HTTP, not only have a running container.
+    - name: Check Floci HTTP health
+      ansible.builtin.uri:
+        url: "http://{{ ubserver_host }}:4566/_floci/health"
+        status_code: [200]
+        timeout: 10
+      register: floci_health
+      changed_when: false
+      failed_when: false
+
+    - name: Record a Floci health failure
+      ansible.builtin.set_fact:
+        audit_failures: >-
+          {{ audit_failures + ['Floci health endpoint returned HTTP '
+             + (floci_health.status | default('no response') | string)] }}
+      when: floci_health.status | default(0) != 200
+
+    # Wazuh agent list: which agents the manager knows and whether
+    # they are active or disconnected. Report-only, because a VM you
+    # deliberately switched off will show as disconnected.
+    - name: List Wazuh agents known to the manager
+      ansible.builtin.command: /var/ossec/bin/agent_control -l
+      register: wazuh_agents
+      changed_when: false
+      failed_when: false
+
+    # ---- System health ----------------------------------------------
+    - name: Collect uptime and load
+      ansible.builtin.command: uptime
+      register: uptime_result
+      changed_when: false
+      failed_when: false
+
+    - name: Collect disk usage
+      ansible.builtin.command: df -hT -x tmpfs -x devtmpfs -x squashfs
+      register: disk_usage
+      changed_when: false
+      failed_when: false
+
+    - name: Collect memory usage
+      ansible.builtin.command: free -h
+      register: memory_usage
+      changed_when: false
+      failed_when: false
+
+    # Root filesystem percentage from Ansible's mount facts:
+    # (total - available) * 100 / total.
+    - name: Calculate root filesystem usage
+      ansible.builtin.set_fact:
+        root_mount: >-
+          {{ ansible_mounts | default([]) | selectattr('mount', 'defined')
+             | selectattr('mount', 'equalto', '/')
+             | list | first | default({}) }}
+    - name: Calculate root filesystem percentage
+      ansible.builtin.set_fact:
+        root_disk_used_percent: >-
+          {{ (((root_mount.size_total - root_mount.size_available) * 100)
+              / root_mount.size_total) | round(0, 'floor') | int
+             if root_mount.size_total | default(0) > 0 else 0 }}
+
+    - name: Record root filesystem pressure
+      ansible.builtin.set_fact:
+        audit_failures: >-
+          {{ audit_failures + ['root filesystem is '
+             + (root_disk_used_percent | string) + '% full'] }}
+      when: root_disk_used_percent | int >= disk_fail_percent
+
+    - name: Warn about root filesystem pressure
+      ansible.builtin.set_fact:
+        audit_warnings: >-
+          {{ audit_warnings + ['root filesystem is '
+             + (root_disk_used_percent | string) + '% full'] }}
+      when:
+        - root_disk_used_percent | int >= disk_warn_percent
+        - root_disk_used_percent | int < disk_fail_percent
+
+    # Inode usage of the root filesystem. The percentage is field 5
+    # of the second line of df output, calculated in the next task.
+    - name: Collect root inode percentage
+      ansible.builtin.command: df -Pi /
+      register: inode_usage
+      changed_when: false
+      failed_when: false
+
+    - name: Calculate root inode percentage
+      ansible.builtin.set_fact:
+        root_inode_used_percent: >-
+          {{ inode_usage.stdout_lines[1].split()[4] | replace('%', '') | int
+             if inode_usage.stdout_lines | length > 1
+             and inode_usage.stdout_lines[1].split() | length > 4 else 0 }}
+
+    - name: Record root inode pressure
+      ansible.builtin.set_fact:
+        audit_failures: >-
+          {{ audit_failures + ['root filesystem inodes are '
+             + (root_inode_used_percent | string) + '% used'] }}
+      when: root_inode_used_percent | int >= disk_fail_percent
+
+    - name: Warn about root inode pressure
+      ansible.builtin.set_fact:
+        audit_warnings: >-
+          {{ audit_warnings + ['root filesystem inodes are '
+             + (root_inode_used_percent | string) + '% used'] }}
+      when:
+        - root_inode_used_percent | int >= disk_warn_percent
+        - root_inode_used_percent | int < disk_fail_percent
+
+    # Available memory percentage, read from /proc/meminfo by awk:
+    # MemAvailable * 100 / MemTotal.
+    - name: Collect available memory percentage
+      ansible.builtin.command: >-
+        awk '/^MemTotal:/ {total = $2}
+             /^MemAvailable:/ {available = $2}
+             END {printf "%d", (available * 100) / total}' /proc/meminfo
+      register: memory_available
+      changed_when: false
+      failed_when: false
+
+    - name: Record low available memory
+      ansible.builtin.set_fact:
+        audit_failures: >-
+          {{ audit_failures + ['only ' + memory_available.stdout
+             + '% of memory is available'] }}
+      when: memory_available.stdout | int < memory_fail_available_percent
+
+    - name: Warn about low available memory
+      ansible.builtin.set_fact:
+        audit_warnings: >-
+          {{ audit_warnings + ['only ' + memory_available.stdout
+             + '% of memory is available'] }}
+      when:
+        - memory_available.stdout | int >= memory_fail_available_percent
+        - memory_available.stdout | int < memory_warn_available_percent
+
+    # Clock sync matters for Wazuh log correlation.
+    - name: Check NTP synchronisation
+      ansible.builtin.command: timedatectl show --property=NTPSynchronized --value
+      register: ntp_status
+      changed_when: false
+      failed_when: false
+
+    - name: Warn if the clock is not synchronised
+      ansible.builtin.set_fact:
+        audit_warnings: "{{ audit_warnings + ['clock is not NTP-synchronised'] }}"
+      when: ntp_status.stdout | trim != 'yes'
+
+    # Error-level journal entries from the last 24 hours. Warning
+    # only: the count tells you to look, it is not itself a failure.
+    - name: Collect recent journal errors
+      ansible.builtin.command: >-
+        journalctl --since '24 hours ago' --priority=err
+        --no-pager -q --output=cat
+      register: journal_errors
+      changed_when: false
+      failed_when: false
+
+    - name: Warn about recent journal errors
+      ansible.builtin.set_fact:
+        audit_warnings: >-
+          {{ audit_warnings + [(journal_errors.stdout_lines | length | string)
+             + ' error-level journal entries in the last 24 hours - read '
+             + 'them with journalctl --since "24 hours ago" --priority=err'] }}
+      when: journal_errors.stdout_lines | length > 0
+
+    # Pending updates from the package lists already on the machine.
+    # The audit does not run apt update: an audit reports, it does
+    # not change the system.
+    - name: Collect pending package updates
+      ansible.builtin.command: apt list --upgradable
+      register: apt_upgradable
+      changed_when: false
+      failed_when: false
+
+    - name: Count pending security updates
+      ansible.builtin.set_fact:
+        security_update_count: >-
+          {{ apt_upgradable.stdout_lines
+             | select('search', 'security') | list | length }}
+
+    - name: Warn about pending security updates
+      ansible.builtin.set_fact:
+        audit_warnings: >-
+          {{ audit_warnings + [(security_update_count | string)
+             + ' security updates are pending'] }}
+      when: security_update_count | int > 0
+
+    # Ubuntu creates this file when an update needs a reboot.
+    - name: Check whether a reboot is required
+      ansible.builtin.command: test -f /var/run/reboot-required
+      register: reboot_required
+      changed_when: false
+      failed_when: false
+
+    - name: Warn if a reboot is required
+      ansible.builtin.set_fact:
+        audit_warnings: "{{ audit_warnings + ['a reboot is required'] }}"
+      when: reboot_required.rc == 0
+
+    # All systemd timers, so scheduled work is visible in the report.
+    - name: List systemd timers
+      ansible.builtin.command: systemctl list-timers --all --no-pager
+      register: systemd_timers
+      changed_when: false
+      failed_when: false
+
+    # ---- Report -------------------------------------------------------
+    # The report is written on the control node (delegate_to: localhost), not
+    # on ubserver, so you keep it even after switching the VM off.
+    # become: false stops Ansible asking for sudo on the control node.
+    - name: Create the report directory on the control node
+      ansible.builtin.file:
+        path: "{{ report_dir }}"
+        state: directory
+        mode: "0755"
+      delegate_to: localhost
+      become: false
+
+    - name: Save the full audit report on the control node
+      ansible.builtin.copy:
+        dest: "{{ report_file }}"
+        mode: "0600"
+        content: |
+          ubserver audit - {{ ansible_date_time.iso8601 }}
+          ============================================================
+          Host:        {{ ansible_hostname }} ({{ ubserver_host }})
+          OS:          {{ ansible_distribution }} {{ ansible_distribution_version }}
+          Kernel:      {{ ansible_kernel }}
+          CPUs:        {{ ansible_processor_vcpus | default('unknown') }}
+          Memory:      {{ ansible_memtotal_mb | default('unknown') }} MB total, {{ memory_available.stdout }}% available
+          Uptime/load: {{ uptime_result.stdout }}
+
+          RESULT: {{ 'FAIL' if audit_failures | length > 0 else ('WARN' if audit_warnings | length > 0 else 'PASS') }}
+          Failures: {{ audit_failures | length }}
+          {% for failure in audit_failures %}
+            [FAIL] {{ failure }}
+          {% endfor %}
+          Warnings: {{ audit_warnings | length }}
+          {% for warning in audit_warnings %}
+            [WARN] {{ warning }}
+          {% endfor %}
+
+          --- Services -------------------------------------------------
+          Running ({{ running_services | length }}):
+          {% for service in running_services %}
+            {{ service }}
+          {% endfor %}
+          Failed ({{ failed_services | length }}):
+          {% for service in failed_services %}
+            {{ service }}
+          {% endfor %}
+          Enabled but not running ({{ enabled_not_running_services | length }})
+          Review this list: one-shot services normally stop after running.
+          {% for service in enabled_not_running_services %}
+            {{ service }}
+          {% endfor %}
+
+          --- systemd timers -------------------------------------------
+          {{ systemd_timers.stdout }}
+
+          --- Docker ---------------------------------------------------
+          Daemon: {{ docker_info.stdout | default('does not answer') }}
+          All containers:
+          {{ docker_all_containers.stdout | default('unavailable', true) }}
+          Disk usage:
+          {{ docker_system_df.stdout | default('unavailable', true) }}
+          Volumes:
+          {{ docker_volumes.stdout | default('unavailable', true) }}
+          Networks:
+          {{ docker_networks.stdout | default('unavailable', true) }}
+
+          --- Network --------------------------------------------------
+          Addresses:
+          {{ ip_addresses.stdout }}
+          Routes:
+          {{ ip_routes.stdout }}
+          Listening TCP ports:
+          {{ listening_ports.stdout }}
+          UFW:
+          {{ ufw_status.stdout }}
+          Floci health: HTTP {{ floci_health.status | default('no response') }}
+
+          --- Wazuh agents ---------------------------------------------
+          {{ wazuh_agents.stdout | default('unavailable', true) }}
+
+          --- Storage and memory ---------------------------------------
+          Root filesystem: {{ root_disk_used_percent }}% full, inodes {{ root_inode_used_percent }}% used
+          {{ disk_usage.stdout }}
+          {{ memory_usage.stdout }}
+
+          --- Updates --------------------------------------------------
+          Pending security updates: {{ security_update_count }}
+          Reboot required: {{ 'yes' if reboot_required.rc == 0 else 'no' }}
+          Error-level journal entries (24h): {{ journal_errors.stdout_lines | length }}
+      delegate_to: localhost
+      become: false
+
+    - name: Show the audit summary
+      ansible.builtin.debug:
+        msg:
+          - "RESULT: {{ 'FAIL' if audit_failures | length > 0 else ('WARN' if audit_warnings | length > 0 else 'PASS') }}"
+          - "Failures ({{ audit_failures | length }}): {{ audit_failures }}"
+          - "Warnings ({{ audit_warnings | length }}): {{ audit_warnings }}"
+          - "Running services: {{ running_services | length }}, failed: {{ failed_services | length }}, enabled but not running: {{ enabled_not_running_services | length }}"
+          - "Full report saved on the control node: {{ report_file }}"
+
+    # Fail the play at the very end, after the report is saved, so a
+    # bad audit is impossible to miss but never hides its own report.
+    - name: Fail the play if the audit found failures
+      ansible.builtin.fail:
+        msg: >-
+          ubserver audit FAILED with {{ audit_failures | length }}
+          failure(s) - {{ audit_failures | join('; ') }}.
+          Full report: {{ report_file }}
+      when: audit_failures | length > 0
