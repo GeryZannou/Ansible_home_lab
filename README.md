@@ -313,9 +313,6 @@ ansible-playbook -i hosts/hosts_vm.ini <playbook> --ask-vault-pass
 
 ## Known issues / roadmap
 
-- `pfsense_nat.yml` still contains a second, unnecessary
-  `pfsense_rule` task without the required `name`; the NAT task's
-  `associated_rule: "pass"` already creates the pass rule. Remove it.
 - `firewalls_rules.yml` needs its first confirmed run and an
   idempotency test (run twice, rule count unchanged).
 - The "Default allow LAN to any" and OPT1 allow-all rules are still
