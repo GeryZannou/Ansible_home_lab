@@ -1,0 +1,14 @@
+# Example Ansible configuration for Ansible_home_lab.
+#
+# To use it, copy this file to ansible.cfg in the repository root:
+#   cp ansible.cfg.example ansible.cfg
+#
+# ansible.cfg itself is listed in .gitignore, so your local copy is
+# never committed. This example file IS committed, so a fresh clone
+# knows how to set itself up.
+
+[defaults]
+inventory = hosts/hosts_vm.ini
+roles_path = roles:~/.ansible/roles:/etc/ansible/roles
+collections_paths = collections:~/.ansible/collections
+become_ask_pass = False
