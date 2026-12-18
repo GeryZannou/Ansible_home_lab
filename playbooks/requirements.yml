@@ -1,0 +1,34 @@
+---
+# Ansible Galaxy collections needed by Ansible_home_lab.
+#
+# Install on the control node, from the repository root:
+#   ansible-galaxy collection install -r requirements.yml
+#
+# Versions are intentionally not pinned yet: run
+#   ansible-galaxy collection list
+# on the control node, then pin the versions that are proven to work
+# in this lab (for example: version: "==0.7.0").
+
+collections:
+  # pfSense firewall modules: pfsense_rule, pfsense_nat_port_forward.
+  # Used by playbooks/firewalls/.
+  # Requires ansible-core 2.14 or later.
+  - name: pfsensible.core
+
+  # Windows modules: win_regedit, win_command, win_service, win_updates.
+  # Used by the Windows hardening and update playbooks, and required
+  # by the Wazuh agent role for Windows endpoints.
+  - name: ansible.windows
+
+  # Extra Windows modules: win_security_policy.
+  # Used by playbooks/security_management/harden_win_server.yml.
+  - name: community.windows
+
+  # Docker modules: docker_container, docker_volume.
+  # Used by playbooks/docker_management/ and
+  # playbooks/cloud_management/deploy_floci.yml.
+  - name: community.docker
+
+# NOTE: the Wazuh agent role is NOT installed from this file.
+# It is a Git repository (wazuh/wazuh-ansible) and must match the
+# Wazuh manager version. See REQUIREMENTS.md.
