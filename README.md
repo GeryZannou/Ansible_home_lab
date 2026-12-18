@@ -165,11 +165,17 @@ That installs the four collections the playbooks need:
 
 Firewall training status: topology mapping, playbook audit and GUI
 fundamentals (aliases, block rule, log check, Ansible re-creation) are
-done. The corrected `firewalls_rules.yml` still needs its first
-confirmed run plus a second run to prove idempotency. Until the
-"Default allow LAN to any" rule is removed in a later training module,
-the narrow egress rules log and pass DNS/HTTP/HTTPS but do not yet
-block other ports.
+done. Module 3 (Dec 18, 2026): `firewalls_rules.yml` confirmed live
+in the GUI in order (Monitor, DNS, HTTP, HTTPS) and proven idempotent
+(second run: rule tasks `ok`, no duplicates). The NAT forward
+`192.168.56.10:8080` → ubserver `192.168.1.2:8081` returns HTTP 200
+end to end; because ubserver is dual-homed, `pfsense_nat.yml` also
+adds an outbound NAT (SNAT) rule rewriting the source to pfSense's
+LAN address, otherwise the reply bypasses pfSense on the management
+network and the client ignores it (asymmetric routing). Outbound NAT
+mode is set to hybrid in the GUI. Until the "Default allow LAN to
+any" rule is removed in a later training module, the narrow egress
+rules log and pass DNS/HTTP/HTTPS but do not yet block other ports.
 
 ### Security management
 
@@ -287,12 +293,12 @@ ansible-playbook -i hosts/hosts_vm.ini <playbook> --ask-vault-pass
   matches nothing, because same-segment VM traffic never reaches
   pfSense. Rules are checked as traffic enters an interface, so a LAN
   rule is how you control what leaves the LAN.
-- **Wazuh agent deployment failed on the JWT token task (Dec 3, 2026).**
+- **Wazuh agent deployment failed on the JWT token task.**
   The `ansible-wazuh-agent` role reads API credentials from the
   `wazuh_managers` dict (`api_user` / `api_password` inside the entry),
   not from flat variables. Fix: put the credentials inside the
   `wazuh_managers` entry and drop variables the role never reads.
-- **Floci console couldn't reach Floci core (Dec 3, 2026).** UFW on
+- **Floci console couldn't reach Floci core.** UFW on
   ubserver dropped traffic from the Docker bridge network
   (172.17.0.0/16) to 192.168.56.5:4566. Fix: allow that source in UFW,
   plus a matching task in `deploy_floci.yml`.
@@ -313,8 +319,6 @@ ansible-playbook -i hosts/hosts_vm.ini <playbook> --ask-vault-pass
 
 ## Known issues / roadmap
 
-- `firewalls_rules.yml` needs its first confirmed run and an
-  idempotency test (run twice, rule count unchanged).
 - The "Default allow LAN to any" and OPT1 allow-all rules are still
   live. Narrowing them is the firewall capstone module, after
   cross-segment rules (for example Wazuh agents to the manager) exist.

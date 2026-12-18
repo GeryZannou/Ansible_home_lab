@@ -15,6 +15,20 @@
         associated_rule: "pass"
         state: present
 
+    # ubserver is dual-homed: without this, its reply to the management
+    # network leaves through its management card and bypasses pfSense,
+    # so the client ignores it (asymmetric routing). Rewriting the
+    # source to pfSense's LAN address forces the reply back through
+    # pfSense. Requires outbound NAT mode = hybrid (GUI: Firewall >
+    # NAT > Outbound), otherwise manual rules are not honoured.
+    - name: "NAT: Rewrite source for forwarded Docker traffic"
+      pfsensible.core.pfsense_nat_outbound:
+        descr: "SNAT mgmt to lab-web-test"
+        interface: "lan"
+        source: "192.168.56.0/24"
+        destination: "192.168.1.2/32:8081"
+        state: present
+
     - name: "Apply Changes via PHP Shell"
       # This command forces pfSense to reload the filter and NAT rules
       command: /usr/local/bin/php -f /etc/rc.filter_configure
