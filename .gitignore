@@ -27,3 +27,4 @@ override.tf.json
 # Ansible
 *.retry
 
+lab_reports/

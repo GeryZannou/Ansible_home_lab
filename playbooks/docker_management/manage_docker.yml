@@ -16,11 +16,13 @@
         state: started
         restart_policy: always
         published_ports:
+          # LAN 8081 on purpose: pfSense NAT forward targets
+          # 192.168.1.2:8081. Decision recorded in Drill F2 report.
           - "8081:80" # Map container port 80 to host port 8081 to avoid conflict with your main Nginx
 
 
    #Deploying Grafana and Prometheus for monitoring
-   
+
     - name: Ensure Prometheus configuration directory exists
       ansible.builtin.file:
         path: /etc/prometheus
@@ -52,7 +54,10 @@
         state: started
         restart_policy: always
         published_ports:
-          - "9090:9090"
+          # Management network only (Drill F2, Dec 27, 2026).
+          # Was "9090:9090" = 0.0.0.0, reachable from the LAN
+          # attacker segment; Docker bypasses UFW.
+          - "192.168.56.5:9090:9090"
         volumes:
           - /etc/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
 
@@ -63,6 +68,9 @@
         state: started
         restart_policy: always
         published_ports:
-          - "3000:3000"
+          # Management network only (Drill F2, Dec 27, 2026).
+          # Was "3000:3000" = 0.0.0.0, reachable from the LAN
+          # attacker segment; Docker bypasses UFW.
+          - "192.168.56.5:3000:3000"
         volumes:
           - grafana_data:/var/lib/grafana

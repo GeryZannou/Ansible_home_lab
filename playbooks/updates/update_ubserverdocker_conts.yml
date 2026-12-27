@@ -1,4 +1,7 @@
 ---
+
+# ansible-playbook -i hosts/hosts_vm.ini playbooks/updates/update_ubserverdocker_conts.yml --ask-vault-pass
+
 - name: Update Docker Containers
   hosts: ubuntu_server
   become: true
@@ -12,8 +15,11 @@
         pull: true
         recreate: true
         ports:
-          - "8000:8000"
-          - "9443:9443"
+          # Management network only (Drill F2, Dec 27, 2026).
+          # Was "8000:8000" / "9443:9443" = 0.0.0.0, reachable from
+          # the LAN attacker segment; Docker bypasses UFW.
+          - "192.168.56.5:8000:8000"
+          - "192.168.56.5:9443:9443"
         volumes:
           - /var/run/docker.sock:/var/run/docker.sock
           - portainer_data:/data
@@ -27,6 +33,8 @@
         pull: true
         recreate: true
         ports:
+          # LAN 8081 on purpose: pfSense NAT forward targets
+          # 192.168.1.2:8081. Decision recorded in Drill F2 report.
           - "8081:80"
 
     - name: Prune old unused Docker images

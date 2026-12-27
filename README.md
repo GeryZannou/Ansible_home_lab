@@ -270,14 +270,21 @@ All playbooks follow the same pattern, from the repository root on the
 control node:
 
 ```bash
-ansible-playbook -i hosts/hosts_vm.ini <path-to-playbook>
+ansible-playbook -i INVENTORY <PATH-TO-PLAYBOOK>
 ```
 
 Playbooks that need vault secrets:
 
 ```bash
-ansible-playbook -i hosts/hosts_vm.ini <playbook> --ask-vault-pass
+ansible-playbook -i INVENTORY <PATH-TO-PLAYBOOK> --ask-vault-pass
 ```
+
+Playbooks Syntax-check
+
+```bash
+ansible-playbook  -i INVENTORY  --syntax-check  <PATH-TO-PLAYBOOK>
+```
+
 
 ## Problems I hit
 
@@ -316,20 +323,3 @@ ansible-playbook -i hosts/hosts_vm.ini <playbook> --ask-vault-pass
   verify in `archives.log` / Discover.
 - **Windows Server WinRM setup was a pain.** WinRM needed explicit
   configuration before Ansible could connect.
-
-## Known issues / roadmap
-
-- The "Default allow LAN to any" and OPT1 allow-all rules are still
-  live. Narrowing them is the firewall capstone module, after
-  cross-segment rules (for example Wazuh agents to the manager) exist.
-- CloudTrail detection exercise: a `PutObject` on the insecure bucket
-  is archived in Wazuh, but a real `PutBucketAcl` event has not been
-  seen in `archives.log` yet. Floci's `lookup-events` is incomplete and
-  proves nothing either way.
-- Log collection only covers ubserver; Kali and Windows logs are not
-  collected yet.
-- `update_site.yml` is not idempotent.
-- Security scans exist but are not scheduled.
-- Next: Grafana dashboards for Wazuh alerts, then the remaining
-  cloud-security modules (storage hardening, IAM least privilege,
-  network, secrets, capstone incident drill).
