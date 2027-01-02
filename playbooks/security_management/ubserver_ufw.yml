@@ -1,0 +1,56 @@
+---
+# Management services reachable from management network only.
+# Order matters: narrow allows are added BEFORE the anywhere
+# allows are deleted, so SSH from the control node never drops.
+
+# ansible-playbook -i hosts/hosts_vm.ini playbooks/security_management/ubserver_ufw.yml --ask-vault-pass
+
+
+- name: ubserver UFW source narrowing
+  hosts: ubuntu_server
+  become: true
+  vars:
+    mgmt_net: "192.168.56.0/24"
+    mgmt_ports:
+      - "22"     # SSH, operator only
+      - "80"     # host nginx, operator only
+      - "443"    # Wazuh dashboard, operator only
+      - "9100"   # node exporter, Prometheus only
+      - "55000"  # Wazuh API, operator only
+  tasks:
+    - name: Allow management ports from management network only
+      community.general.ufw:
+        rule: allow
+        port: "{{ item }}"
+        proto: tcp
+        from_ip: "{{ mgmt_net }}"
+        comment: "Drill F2 management only"
+      loop: "{{ mgmt_ports }}"
+
+    - name: Delete OpenSSH profile allow from anywhere
+      community.general.ufw:
+        rule: allow
+        name: OpenSSH
+        delete: true
+
+    - name: Delete Nginx Full profile allow from anywhere
+      community.general.ufw:
+        rule: allow
+        name: "Nginx Full"
+        delete: true
+
+    - name: Delete anywhere allows for management ports
+      community.general.ufw:
+        rule: allow
+        port: "{{ item }}"
+        proto: tcp
+        delete: true
+      loop:
+        - "443"    # duplicate standalone rule
+        - "9100"
+        - "55000"
+
+    # Kept by design, not touched here:
+    # 1514/1515 Wazuh agents from lab VMs, 514/udp syslog,
+    # Floci 4566 from Docker bridge. 8081 is Docker-published
+    # for the pfSense NAT forward, UFW does not govern it.
