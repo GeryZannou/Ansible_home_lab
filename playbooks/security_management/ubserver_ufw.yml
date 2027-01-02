@@ -26,6 +26,16 @@
         from_ip: "{{ mgmt_net }}"
         comment: "Drill F2 management only"
       loop: "{{ mgmt_ports }}"
+    
+    # The Wazuh dashboard talks to its own API on localhost.
+    # Without this, narrowing 55000 breaks the dashboard (429).
+    - name: Allow Wazuh API from localhost for the dashboard
+      community.general.ufw:
+        rule: allow
+        port: "55000"
+        proto: tcp
+        from_ip: "127.0.0.1"
+        comment: "Dashboard local API"
 
     - name: Delete OpenSSH profile allow from anywhere
       community.general.ufw:
