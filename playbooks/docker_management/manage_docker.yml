@@ -1,4 +1,7 @@
 ---
+
+# ansible-playbook -i hosts/hosts_vm.ini playbooks/docker_management/manage_docker.yml --ask-vault-pass
+
 - name: Manage Docker Services and Containers
   hosts: ubuntu_server
   become: true

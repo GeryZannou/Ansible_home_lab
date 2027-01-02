@@ -1,4 +1,6 @@
 ---
+# ansible-playbook -i hosts/hosts_vm.ini playbooks/updates/update_linux_vms.yml --ask-vault-pass
+
 - name: Update Linux VMs
   hosts: all_vms
   become: true
